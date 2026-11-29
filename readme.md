@@ -335,6 +335,9 @@ Add or update a row in a table. If a column in the table has the same name as th
 <tr>
 <td>originalDoc</td><td></td>
 </tr>
+<tr>
+<td>richTextMarkdown</td><td>Set by C8Oforms, never by a form. true - a long text column whose rich text is enabled takes the Markdown of a formatted answer (valueMarkdown, computed by C8Oforms from the sanitized formatting of the answer) instead of its text. Any other column, or an answer without valueMarkdown, takes its text as before. Off when empty</td>
+</tr>
 </table>
 
 ### forms_AddRowFromData
@@ -370,6 +373,9 @@ Add or update a row in a table. Add columns to fill by pressing the + button, an
 </tr>
 <tr>
 <td>originalDoc</td><td></td>
+</tr>
+<tr>
+<td>richTextMarkdown</td><td>Set by C8Oforms, never by a form. true - a long text column whose rich text is enabled takes the Markdown of a formatted answer (valueMarkdown, computed by C8Oforms from the sanitized formatting of the answer) instead of its text. Any other column, or an answer without valueMarkdown, takes its text as before. Off when empty</td>
 </tr>
 </table>
 

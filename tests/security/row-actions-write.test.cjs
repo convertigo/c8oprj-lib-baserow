@@ -51,16 +51,16 @@ const log = () => {
 };
 
 // Runs one PrepareData copy (0: first pass, 1: after the columns creation) on the answers of a form, as the engine does.
-function prepareData(name, copy, answers, jFields, createColumn = 'false') {
+function prepareData(name, copy, answers, jFields, createColumn = 'false', richTextMarkdown = '') {
   const code = steps(name, 'PrepareData')[copy].expression;
   const doc = name === 'forms_AddRow' ? { variable: { _id: 'response', resp: answers } } : { variable: { _id: 'response', resp: {} } };
   const com = { twinsoft: { convertigo: { engine: { util: { XMLUtils: { XmlToJson: () => JSON.stringify(doc) } } } } } };
   const logger = log();
-  const run = new Function('com', 'doc', 'forms_freeVars', 'jFields', 'forms_createColumn', 'log', `var data;\n${code}\n;return {
+  const run = new Function('com', 'doc', 'forms_freeVars', 'jFields', 'forms_createColumn', 'log', 'richTextMarkdown', `var data;\n${code}\n;return {
     data: data, jDoc: jDoc, columnToBeCreated: columnToBeCreated, fieldErrors: fieldErrors,
     fieldErrorMessage: typeof fieldErrorMessage == 'undefined' ? undefined : fieldErrorMessage,
     attachmentKeys: typeof attachmentKeys == 'undefined' ? undefined : attachmentKeys };`);
-  const result = run(com, 'doc', JSON.stringify(answers), jFields, createColumn, logger);
+  const result = run(com, 'doc', JSON.stringify(answers), jFields, createColumn, logger, richTextMarkdown);
   result.warnings = logger.warnings;
   return result;
 }
@@ -387,4 +387,65 @@ test('a File field written in a text column writes the names of its files', () =
   assert.equal(prepareData('forms_AddRowFromData', 0, { Name: 'row', Files: { type: 'signature', value: 'data:image/png;base64,AA' } }, fields).data.Files, '');
   // forms_AddRow reads the value of the answer: unchanged
   assert.equal(prepareData('forms_AddRow', 0, { Name: { value: 'row' }, Files: { value: 'text' } }, fields).data.Files, 'text');
+});
+
+// #rich-column: C8Oforms gives the formatting of a rich text answer as the Markdown of the rich text editor of Baserow
+// (valueMarkdown, computed by C8Oforms from the sanitized formatting) and sets richTextMarkdown. A long text column whose rich
+// text is enabled takes it; any other column takes the text of the answer, as before. Off (the default), nothing changes.
+const NOTES = { name: 'Notes', type: 'long_text', long_text_enable_rich_text: true };
+const MEMO = { name: 'Memo', type: 'long_text', long_text_enable_rich_text: false };
+const TITLE = { name: 'Title', type: 'text' };
+const formatted = (name, value, valueMarkdown) => (name === 'forms_AddRow' ? { type: 'text', value, valueHtml: '<p>x</p>', valueMarkdown } : { value, valueMarkdown });
+
+test('a rich long text column takes the Markdown of a formatted answer when richTextMarkdown is true', () => {
+  const fields = [NOTES, MEMO, TITLE];
+  for (const name of actions) {
+    for (const copy of [0, 1]) {
+      const answers = {
+        Notes: formatted(name, 'Bold then italic', '**Bold** then *italic*'),
+        Memo: formatted(name, 'Bold then italic', '**Bold** then *italic*'),
+        Title: formatted(name, 'Title', '**Title**'),
+      };
+      assert.deepEqual(prepareData(name, copy, answers, fields, 'false', 'true').data,
+        { Notes: '**Bold** then *italic*', Memo: 'Bold then italic', Title: 'Title' }, `${name} #${copy}: on`);
+      // the option as Baserow sends it, a text
+      assert.equal(prepareData(name, copy, { Notes: answers.Notes }, [{ ...NOTES, long_text_enable_rich_text: 'true' }], 'false', 'true').data.Notes,
+        '**Bold** then *italic*', `${name} #${copy}: option as a text`);
+      // an answer without its Markdown, a text: its text, as before
+      assert.equal(prepareData(name, copy, answersOf(name, { Notes: '**typed** as is' }), fields, 'false', 'true').data.Notes, '**typed** as is', `${name} #${copy}: text`);
+    }
+    // off (empty, false, or an older C8Oforms that does not set it): the text of the answer as before
+    for (const off of ['', 'false', 'null', undefined]) {
+      const answer = name === 'forms_AddRow' ? { Notes: formatted(name, 'Bold', '**Bold**') } : { Notes: 'Bold' };
+      assert.equal(prepareData(name, 0, answer, [NOTES], 'false', off).data.Notes, 'Bold', `${name}: off ${off}`);
+    }
+  }
+});
+
+test('forms_AddRowFromData reads the text of a formatted answer for any other use', () => {
+  const fields = [NOTES, TITLE, { name: 'Count', type: 'number' }];
+  const result = prepareData('forms_AddRowFromData', 0, {
+    Notes: { value: 'a', valueMarkdown: '**a**' },
+    Title: { value: 'b', valueMarkdown: '*b*' },
+    Count: { value: '3', valueMarkdown: '3' },
+  }, fields, 'false', 'true');
+  assert.deepEqual(result.data, { Notes: '**a**', Title: 'b', Count: '3' });
+  assert.deepEqual(result.jDoc, { Notes: 'a', Title: 'b', Count: '3' });
+  // a column to create is a text column: the text of the answer
+  const created = prepareData('forms_AddRowFromData', 0, { Other: { value: 'c', valueMarkdown: '**c**' } }, [], 'true', 'true');
+  assert.deepEqual(created.columnToBeCreated, [{ name: 'Other', type: 'text' }]);
+  assert.equal(created.data.Other, 'c');
+  // a Markdown that is not a text is no Markdown: the text of the answer
+  assert.equal(prepareData('forms_AddRowFromData', 0, { Notes: { value: 'd', valueMarkdown: { x: 1 } } }, [NOTES], 'false', 'true').data.Notes, 'd');
+});
+
+test('richTextMarkdown is declared by both writes, empty by default, and a form cannot set it', () => {
+  for (const name of actions) {
+    const yaml = read(name);
+    const declaration = yaml.split('\n↓richTextMarkdown [variables.RequestableVariable-')[1];
+    assert.ok(declaration, `${name}: declared`);
+    assert.match(declaration.split('\n↓')[0], /\n  value: $/, `${name}: empty by default`);
+    // the editor of C8Oforms lists and a form passes only the forms_* variables of a sequence: C8Oforms sets this one itself
+    assert.doesNotMatch('richTextMarkdown', /^forms_/);
+  }
 });

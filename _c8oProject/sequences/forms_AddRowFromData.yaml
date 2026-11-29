@@ -99,6 +99,23 @@ comment: |
     function answerText(value) {
     	return value == null ? "" : ("" + value).trim();
     }
+    // #rich-column: a formatted answer of C8Oforms ({value, valueMarkdown}), read so when the caller asks for its Markdown
+    // (richTextMarkdown true). C8Oforms computes valueMarkdown from the sanitized formatting of the answer.
+    function isFormattedAnswer(answer) {
+    	return typeof richTextMarkdown != "undefined" && ("" + richTextMarkdown) == "true" && answer != null && typeof answer == "object" &&
+    		!Array.isArray(answer) && Object.prototype.hasOwnProperty.call(answer, "valueMarkdown");
+    }
+    // The Markdown of a formatted answer for a long text column whose rich text is enabled (long_text_enable_rich_text), as the
+    // rich text editor of Baserow writes it; null for any other column or answer, which takes the text of the answer as before.
+    function formattedMarkdown(fieldDef, answer) {
+    	var rich = fieldDef != null && fieldDef.type == "long_text" &&
+    		(fieldDef.long_text_enable_rich_text === true || ("" + fieldDef.long_text_enable_rich_text) == "true");
+    	if (!rich || !isFormattedAnswer(answer)) {
+    		return null;
+    	}
+    	var markdown = answer.valueMarkdown;
+    	return typeof markdown == "string" || typeof markdown == "number" ? "" + markdown : null;
+    }
     // A File, Photo or Signature field of the form as forms_AddRowFromData receives it: its answer ({type, value}), whose files
     // the attachment loop uploads, or a photo ({att_type}).
     function isFileAnswer(value) {
@@ -300,11 +317,21 @@ comment: |
     for (var key in jDoc) {
     	var obj  = jFields.find((object) => object.name === key )
     	var type = obj ? obj.type : null
+    	var richMarkdown = formattedMarkdown(obj, jDoc[key]);
+    	if (isFormattedAnswer(jDoc[key])) {
+    		// any other use of a formatted answer reads its text
+    		jDoc[key] = jDoc[key].value;
+    	}
     	
     	log.debug("** column [" + key + "], type " + type);
     	switch (type) {
-    		case ''text'':
     		case ''long_text'':
+    			// a long text column whose rich text is enabled takes the Markdown of a formatted answer (richTextMarkdown)
+    			if (richMarkdown != null) {
+    				data[key] = richMarkdown;
+    				break;
+    			}
+    		case ''text'':
     		case ''email'':
     		case ''phone_number'':
     		case ''password'':
@@ -843,6 +870,23 @@ comment: |
       function answerText(value) {
       	return value == null ? "" : ("" + value).trim();
       }
+      // #rich-column: a formatted answer of C8Oforms ({value, valueMarkdown}), read so when the caller asks for its Markdown
+      // (richTextMarkdown true). C8Oforms computes valueMarkdown from the sanitized formatting of the answer.
+      function isFormattedAnswer(answer) {
+      	return typeof richTextMarkdown != "undefined" && ("" + richTextMarkdown) == "true" && answer != null && typeof answer == "object" &&
+      		!Array.isArray(answer) && Object.prototype.hasOwnProperty.call(answer, "valueMarkdown");
+      }
+      // The Markdown of a formatted answer for a long text column whose rich text is enabled (long_text_enable_rich_text), as the
+      // rich text editor of Baserow writes it; null for any other column or answer, which takes the text of the answer as before.
+      function formattedMarkdown(fieldDef, answer) {
+      	var rich = fieldDef != null && fieldDef.type == "long_text" &&
+      		(fieldDef.long_text_enable_rich_text === true || ("" + fieldDef.long_text_enable_rich_text) == "true");
+      	if (!rich || !isFormattedAnswer(answer)) {
+      		return null;
+      	}
+      	var markdown = answer.valueMarkdown;
+      	return typeof markdown == "string" || typeof markdown == "number" ? "" + markdown : null;
+      }
       // A File, Photo or Signature field of the form as forms_AddRowFromData receives it: its answer ({type, value}), whose files
       // the attachment loop uploads, or a photo ({att_type}).
       function isFileAnswer(value) {
@@ -1045,11 +1089,21 @@ comment: |
       	
       	var obj  = jFields.find((object) => object.name === key )
       	var type = obj ? obj.type : null
+      	var richMarkdown = formattedMarkdown(obj, jDoc[key]);
+      	if (isFormattedAnswer(jDoc[key])) {
+      		// any other use of a formatted answer reads its text
+      		jDoc[key] = jDoc[key].value;
+      	}
       	
       	log.debug("** column [" + key + "], type " + type);
       	switch (type) {
-      		case ''text'':
       		case ''long_text'':
+      			// a long text column whose rich text is enabled takes the Markdown of a formatted answer (richTextMarkdown)
+      			if (richMarkdown != null) {
+      				data[key] = richMarkdown;
+      				break;
+      			}
+      		case ''text'':
       		case ''email'':
       		case ''phone_number'':
       		case ''password'':
@@ -1830,6 +1884,9 @@ comment: |
         }
     }'
   description: __c8o_multi
+↓richTextMarkdown [variables.RequestableVariable-2026112901002]: 
+  comment: Set by C8Oforms, never by a form. true - a long text column whose rich text is enabled takes the Markdown of a formatted answer (valueMarkdown, computed by C8Oforms from the sanitized formatting of the answer) instead of its text. Any other column, or an answer without valueMarkdown, takes its text as before. Off when empty
+  value: 
 ↓forms_appendFiles [variables.RequestableVariable-2026111602010]: 
   comment: |
     '{
