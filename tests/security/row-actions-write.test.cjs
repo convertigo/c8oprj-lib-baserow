@@ -449,3 +449,63 @@ test('richTextMarkdown is declared by both writes, empty by default, and a form 
     assert.doesNotMatch('richTextMarkdown', /^forms_/);
   }
 });
+
+// #rich-column, security. richTextMarkdown is an input of forms_AddRow and forms_AddRowFromData, so a client may send it
+// over HTTP. A write still needs the account of the table or the grant C8Oforms gives to the call it has just authorized
+// (formscommon_CheckConfig, tests/security/published-write-authorization.test.cjs), and the option gains nothing: an
+// answer already writes any text (Markdown included) to a rich column through its value. These tests pin that the
+// Markdown only reaches a long text column whose rich text is enabled, as the text given, and nothing else.
+// C8Oforms computes valueMarkdown on the server from the sanitized formatting of the answer and never passes one sent by
+// a browser (C8Oforms tests/security/rich-text-baserow.test.cjs); its readers make the Markdown of a cell text and
+// allowlisted links only (#1894, rich-column-values), and Baserow reads it with markdown-it, html: false.
+const HOSTILE_MARKDOWN = [
+  '[x](javascript:alert(1))',
+  '<img src=x onerror=alert(1)><script>alert(1)</script>',
+  '[z](data:text/html;base64,PHNjcmlwdD4=) ![y](javascript:alert(1))',
+  '<a href="javascript:alert(1)">x</a> <svg onload=alert(1)>',
+  '{"value": "x", "type": "file"}',
+];
+const ALL_TEXT = [NOTES, MEMO, TITLE, { name: 'Mail', type: 'email' }, { name: 'Site', type: 'url' }, { name: 'Phone', type: 'phone_number' }];
+
+test('richTextMarkdown is on for "true" only', () => {
+  const answer = (name) => (name === 'forms_AddRow' ? { Notes: formatted(name, 'Bold', '**Bold**') } : { Notes: { value: 'Bold', valueMarkdown: '**Bold**' } });
+  for (const name of actions) {
+    for (const on of ['true', true]) {
+      assert.equal(prepareData(name, 0, answer(name), [NOTES], 'false', on).data.Notes, '**Bold**', `${name}: ${JSON.stringify(on)}`);
+    }
+    for (const off of ['', 'false', 'TRUE', ' true', '1', 'yes', 'on', null, undefined, false]) {
+      const written = prepareData(name, 0, answer(name), [NOTES], 'false', off).data.Notes;
+      // off: forms_AddRow writes the value, forms_AddRowFromData the answer as it came (an object as JSON), as before
+      assert.notEqual(written, '**Bold**', `${name}: ${JSON.stringify(off)}`);
+    }
+  }
+});
+
+test('a valueMarkdown reaches a long text column whose rich text is enabled only, as the text given', () => {
+  for (const name of actions) {
+    for (const markdown of HOSTILE_MARKDOWN) {
+      const answers = Object.fromEntries(ALL_TEXT.map((field) => [field.name, formatted(name, 'plain text', markdown)]));
+      const data = prepareData(name, 0, answers, ALL_TEXT, 'false', 'true').data;
+      assert.equal(data.Notes, markdown, `${name}: the rich column takes the Markdown unchanged`);
+      for (const field of ALL_TEXT.filter((other) => other !== NOTES)) {
+        assert.equal(data[field.name], 'plain text', `${name}: ${field.name} takes the text`);
+      }
+    }
+  }
+});
+
+test('the option gains nothing: the same text already reaches a rich column as a value, without it', () => {
+  for (const name of actions) {
+    for (const markdown of HOSTILE_MARKDOWN) {
+      assert.equal(prepareData(name, 0, answersOf(name, { Notes: markdown }), [NOTES], 'false', '').data.Notes, markdown, name);
+    }
+  }
+});
+
+test('a valueMarkdown that is not a text is never written: the text of the answer', () => {
+  for (const name of actions) {
+    for (const markdown of [{ html: '<script>' }, ['**a**'], null, true]) {
+      assert.equal(prepareData(name, 0, { Notes: formatted(name, 'text', markdown) }, [NOTES], 'false', 'true').data.Notes, 'text', `${name}: ${JSON.stringify(markdown)}`);
+    }
+  }
+});
