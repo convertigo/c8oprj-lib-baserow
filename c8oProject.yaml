@@ -69,6 +69,7 @@
   ↓TableGetRowByIdApiKey [sequences.GenericSequence]: 🗏 sequences/TableGetRowByIdApiKey.yaml
   ↓TableGetViews [sequences.GenericSequence]: 🗏 sequences/TableGetViews.yaml
   ↓TableReadRow [sequences.GenericSequence]: 🗏 sequences/TableReadRow.yaml
+  ↓RowFilesRead [sequences.GenericSequence]: 🗏 sequences/RowFilesRead.yaml
   ↓TableUpdateRow [sequences.GenericSequence]: 🗏 sequences/TableUpdateRow.yaml
   ↓TableUpdateRowApiKey [sequences.GenericSequence]: 🗏 sequences/TableUpdateRowApiKey.yaml
   ↓TokenGetOrRefresh [sequences.GenericSequence]: 🗏 sequences/TokenGetOrRefresh.yaml

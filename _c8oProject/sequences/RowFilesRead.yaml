@@ -1,0 +1,270 @@
+accessibility: Private
+comment: |
+  The files of a file column of one row of a table source, read on the server for a caller that sends them on (C8Oforms: the files of a row attached to an e-mail).
+  The read is a read of the source: formscommon_CheckConfigNative allows it for the owner of the source, or for a respondent C8Oforms allows (BaserowPublishedSourceAuthorize kind RowFilesRead), within the published scope of its rows (js/row_files.js).
+  Answers files: [{path, name, size, mimeType}] in a new folder of java.io.tmpdir (dir) the caller deletes, or an error (code 104, details invalid_row, invalid_column, column_not_read, denied, row_not_found, column_not_found, not_a_file_column, too_many, too_large, read_failed).
+jsonNativeOutput: true
+nativeExecution: true
+↓PlanRowFiles [steps.SimpleStep-1910710001001]: 
+  expression: |
+    'include("js/row_files.js");
+    // the request checked before any read: a row id (digits), a column the source reads, the limits
+    rowFilesPlan = baserowRowFiles.plan("" + forms_config, row_id, column, max_count, max_bytes);
+    rowFilesPlanError = rowFilesPlan.error != null ? rowFilesPlan.error : null;
+    // what C8Oforms checks for a respondent (BaserowPublishedSourceAuthorize kind RowFilesRead): the row and the column
+    var read_params = JSON.stringify({ row_id: "" + (row_id == null ? "" : row_id), column: "" + (column == null ? "" : column) });'
+↓IfPlanError [steps.IfStep-1910710001002]: 
+  condition: rowFilesPlanError != null
+  ↓PlanError [steps.XMLErrorStep-1910710001020]: 
+    code: 
+      - xmlizable: 
+        - ↑classname: com.twinsoft.convertigo.beans.steps.SmartType
+        - SmartType: 
+          - ↑mode: PLAIN
+          - →→: 104
+    details: 
+      - xmlizable: 
+        - ↑classname: com.twinsoft.convertigo.beans.steps.SmartType
+        - SmartType: 
+          - ↑mode: JS
+          - →→: rowFilesPlanError.details
+    message: 
+      - xmlizable: 
+        - ↑classname: com.twinsoft.convertigo.beans.steps.SmartType
+        - SmartType: 
+          - ↑mode: JS
+          - →→: rowFilesPlanError.message
+  ↓Return [steps.ReturnStep-1910710001021]: 
+↓NoLog_Call_Sequence [steps.SimpleStep-1910710001022]: 
+  comment: The answer of formscommon_CheckConfigNative (the Bearer) holds a Baserow token, the engine would log it in this thread
+  expression: org.apache.log4j.MDC.put("nolog", true);
+↓Call_Sequence [steps.SequenceStep-1910710001003]: 
+  output: false
+  sourceSequence: lib_BaseRow.formscommon_CheckConfigNative
+  ↓forms_config [variables.StepVariable-1910710001004]: 
+    required: true
+  ↓forms_form_id [variables.StepVariable-1910710001005]: 
+  ↓source_kind [variables.StepVariable-1910710001006]: 
+    value: RowFilesRead
+  ↓read_params [variables.StepVariable-1910710001007]: 
+  ↓forms_anonymous_key [variables.StepVariable-1910710001008]: 
+    visibility: '-1'
+↓Log_Call_Sequence [steps.SimpleStep-1910710001023]: 
+  expression: org.apache.log4j.MDC.remove("nolog");
+↓IfError_error [steps.JsonSourceStep-1910710001009]: 
+  sourceDefinition: 
+    - xmlizable: 
+      - ↑classname: com.twinsoft.convertigo.beans.common.XMLVector
+      - com.twinsoft.convertigo.beans.common.XMLVector: 
+        - java.lang.String: 
+          - ↑value: 1910710001003
+        - java.lang.String: 
+          - ↑value: $.error
+  variableName: callError_1910710001009
+↓IfError [steps.IfStep-1910710001010]: 
+  condition: callError_1910710001009 != null
+  ↓Copy [steps.JsonToXmlStep-1910710001011]: 
+    comment: the refusal of formscommon_CheckConfigNative as it answered it
+    jsonObject: 
+      - xmlizable: 
+        - ↑classname: com.twinsoft.convertigo.beans.steps.SmartType
+        - SmartType: 
+          - ↑mode: JS
+          - →→: 'callError_1910710001009'
+    key: 
+      - xmlizable: 
+        - ↑classname: com.twinsoft.convertigo.beans.steps.SmartType
+        - SmartType: 
+          - ↑mode: PLAIN
+          - →→: error
+  ↓Return [steps.ReturnStep-1910710001012]: 
+↓published_scope_filter [steps.SimpleSourceStep-1910710001013]: 
+  sourceDefinition: 
+    - xmlizable: 
+      - ↑classname: com.twinsoft.convertigo.beans.common.XMLVector
+      - com.twinsoft.convertigo.beans.common.XMLVector: 
+        - java.lang.String: 
+          - ↑value: 1910710001003
+        - java.lang.String: 
+          - ↑value: $.published_scope_filter
+  variableName: published_scope_filter
+↓rowFilesAuthorization [steps.SimpleSourceStep-1910710001014]: 
+  sourceDefinition: 
+    - xmlizable: 
+      - ↑classname: com.twinsoft.convertigo.beans.common.XMLVector
+      - com.twinsoft.convertigo.beans.common.XMLVector: 
+        - java.lang.String: 
+          - ↑value: 1910710001003
+        - java.lang.String: 
+          - ↑value: $.Bearer
+  variableName: rowFilesAuthorization
+↓ReadRowFiles [steps.SimpleStep-1910710001015]: 
+  comment: the row read with the account of the source (by its id, or among the rows of the published scope of a respondent), the files of its column read into a new folder, the limits checked
+  expression: |
+    'include("js/common.js");
+    include("js/row_files.js");
+    include("js/table_views.js");
+    rowFilesResult = null;
+    rowFilesError = null;
+    var rowFilesToken = "" + rowFilesAuthorization;
+    rowFilesAuthorization = null;
+    var rowFilesFail = function (details, message) {
+    	return { details: details, message: message };
+    };
+    // the answer of a native call of TableGetDataNative (raw_json): the Baserow JSON of a page of rows, under raw (a Java
+    // map for a native call, an element of a document otherwise)
+    var rowFilesPage = function (answer) {
+    	try {
+    		var parsed = null;
+    		var raw = null;
+    		try {
+    			raw = answer instanceof java.util.Map ? answer.get("raw") : null;
+    		}
+    		catch (e) {
+    			raw = null;
+    		}
+    		if (raw != null) {
+    			parsed = JSON.parse("" + raw);
+    		}
+    		else if (answer instanceof org.w3c.dom.Document) {
+    			var raws = answer.getElementsByTagName("raw");
+    			parsed = JSON.parse("" + (raws.getLength() > 0 ? raws.item(0).getTextContent() : answer.getDocumentElement().getTextContent()));
+    		}
+    		else if (answer != null) {
+    			parsed = JSON.parse("" + answer);
+    		}
+    		if (parsed != null && typeof parsed.raw == "string") {
+    			parsed = JSON.parse(parsed.raw);
+    		}
+    		return parsed != null && Object.prototype.toString.call(parsed.results) == "[object Array]" ? parsed : null;
+    	}
+    	catch (e) {
+    		return null;
+    	}
+    };
+    try {
+    	var rowFilesConfig = JSON.parse("" + forms_config);
+    	var rowFilesReader = context.getAuthenticatedUser();
+    	var rowFilesOwner = rowFilesReader != null && ("" + rowFilesReader) === ("" + rowFilesConfig.source_owner);
+    	var rowFilesScope = published_scope_filter == null ? "" : ("" + published_scope_filter).trim();
+    	// the view of the source (view_id): its filters bound the rows the component shows, as for the grid
+    	var rowFilesView = sourceViewId(rowFilesConfig);
+    	if (!rowFilesOwner && rowFilesScope == "") {
+    		// a respondent reads only with the scope C8Oforms answered
+    		rowFilesError = rowFilesFail("denied", "The signed-in user may not read the files of this row.");
+    	}
+    	if (rowFilesError == null && !rowFilesOwner && (baserowRowFiles.bounded(rowFilesScope) || rowFilesView != null)) {
+    		// a respondent bounded by the filter of the source (its literal comparisons and the ones with the connected user,
+    		// decided by C8Oforms) or by its view: the row only when Baserow answers it for them
+    		// (every field is read: Baserow refuses a filter on a field an include leaves out)
+    		var rowFilesMaxRows = parseInt("" + max_search_results, 10);
+    		var rowFilesFound = baserowRowFiles.inScope(rowFilesPlan.rowId, function (page, size) {
+    			var pageVars = {
+    				"authorization": rowFilesToken, "table_id": rowFilesPlan.tableId, "filterExpression": baserowRowFiles.bounded(rowFilesScope) ? rowFilesScope : "",
+    				"page": "" + page, "size": "" + size, "raw_json": "true"
+    			};
+    			if (rowFilesView != null) {
+    				// Baserow refuses an empty view_id: sent only for a source read through a view
+    				pageVars["view_id"] = "" + rowFilesView;
+    			}
+    			var pageAnswer = rowFilesPage(callNative("lib_BaseRow.TableGetDataNative", pageVars));
+    			return pageAnswer == null ? null : { rows: pageAnswer.results, next: pageAnswer.next != null && ("" + pageAnswer.next) != "" };
+    		}, isNaN(rowFilesMaxRows) || rowFilesMaxRows < 1 ? 1000 : rowFilesMaxRows, 200);
+    		if (rowFilesFound.error != null) {
+    			rowFilesError = rowFilesFound.error;
+    		}
+    		else if (!rowFilesFound.found) {
+    			rowFilesError = rowFilesFail("row_not_found", "The row of this file was not found.");
+    		}
+    	}
+    	if (rowFilesError == null) {
+    		var rowFilesRow = jsonAnswer(callNative("lib_BaseRow.Baserow_API_spec._api_database_rows_table__table_id___row_id___GET_raw", {
+    			"__header_Authorization": rowFilesToken, "table_id": "" + rowFilesPlan.tableId, "row_id": rowFilesPlan.rowId, "user_field_names": "true"
+    		}));
+    		if (rowFilesRow == null || typeof rowFilesRow != "object" || ("" + rowFilesRow.id) !== rowFilesPlan.rowId) {
+    			rowFilesError = rowFilesFail("row_not_found", "The row of this file was not found.");
+    		}
+    		else {
+    			var rowFilesCell = baserowRowFiles.cell(rowFilesRow, rowFilesPlan.column);
+    			rowFilesError = rowFilesCell.error != null ? rowFilesCell.error : baserowRowFiles.checkLimits(rowFilesCell.files, rowFilesPlan.maxCount, rowFilesPlan.maxBytes);
+    			if (rowFilesError == null) {
+    				var rowFilesRead = baserowRowFiles.download(rowFilesCell.files, rowFilesPlan.maxBytes, function (url) {
+    					var connection = new java.net.URL(url).openConnection();
+    					connection.setConnectTimeout(10000);
+    					connection.setReadTimeout(60000);
+    					connection.setInstanceFollowRedirects(true);
+    					if (connection.getResponseCode() != 200) {
+    						throw new Error("HTTP " + connection.getResponseCode());
+    					}
+    					return connection.getInputStream();
+    				});
+    				if (rowFilesRead.error != null) {
+    					rowFilesError = rowFilesRead.error;
+    				}
+    				else {
+    					rowFilesResult = rowFilesRead;
+    				}
+    			}
+    		}
+    	}
+    }
+    catch (e) {
+    	log.warn("(RowFilesRead) the files of the row could not be read: " + e);
+    	rowFilesError = rowFilesFail("read_failed", "The files of this row cannot be read.");
+    }
+    rowFilesToken = null;'
+↓IfReadError [steps.IfStep-1910710001016]: 
+  condition: rowFilesError != null
+  ↓ReadError [steps.XMLErrorStep-1910710001024]: 
+    code: 
+      - xmlizable: 
+        - ↑classname: com.twinsoft.convertigo.beans.steps.SmartType
+        - SmartType: 
+          - ↑mode: PLAIN
+          - →→: 104
+    details: 
+      - xmlizable: 
+        - ↑classname: com.twinsoft.convertigo.beans.steps.SmartType
+        - SmartType: 
+          - ↑mode: JS
+          - →→: rowFilesError.details
+    message: 
+      - xmlizable: 
+        - ↑classname: com.twinsoft.convertigo.beans.steps.SmartType
+        - SmartType: 
+          - ↑mode: JS
+          - →→: rowFilesError.message
+  ↓Return [steps.ReturnStep-1910710001025]: 
+↓files [steps.JsonToXmlStep-1910710001017]: 
+  jsonObject: 
+    - xmlizable: 
+      - ↑classname: com.twinsoft.convertigo.beans.steps.SmartType
+      - SmartType: 
+        - ↑mode: JS
+        - →→: rowFilesResult
+  key: 
+    - xmlizable: 
+      - ↑classname: com.twinsoft.convertigo.beans.steps.SmartType
+      - SmartType: 
+        - ↑mode: PLAIN
+        - →→: files
+↓forms_config [variables.RequestableVariable-1910710001030]: 
+  comment: The configuration of the table source (a source of a component of the form, as stored).
+↓forms_form_id [variables.RequestableVariable-1910710001031]: 
+  comment: Real id of the form whose source is read.
+↓forms_anonymous_key [variables.RequestableVariable-1910710001032]: 
+  comment: Anonymous PWA link key for a respondent of an anonymous link.
+  visibility: '-1'
+↓row_id [variables.RequestableVariable-1910710001033]: 
+  comment: The id of the row (digits only).
+↓column [variables.RequestableVariable-1910710001034]: 
+  comment: The file column of the row, a column the source reads.
+↓max_count [variables.RequestableVariable-1910710001035]: 
+  comment: Most files the row may give.
+  value: 10
+↓max_bytes [variables.RequestableVariable-1910710001036]: 
+  comment: Most bytes the files of the row may weigh in all.
+  value: 20971520
+↓max_search_results [variables.RequestableVariable-1910710001037]: 
+  comment: Most rows of the published scope read to find the row of a respondent, as the source reads them.
+  value: ${C8O_FORMS_BASEROW_MAX_SEARCH_RESULTS=1000}
