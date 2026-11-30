@@ -2731,6 +2731,47 @@ var BaserowSchema = (function () {
 		return out;
 	}
 
+	// A refusal of a busy Baserow (HTTP 409): a table or a field held by another operation, often one of its own
+	// background tasks (the update of the search index after a field is created holds the table up to a second or
+	// so), an undo/redo held the same way, or a deadlock Baserow did not get past. Baserow wrote nothing: the same
+	// call can be made again.
+	var BUSY_ERRORS = /^ERROR_(?:FAILED_TO_LOCK_(?:TABLE|FIELD)_DUE_TO_CONFLICT|UNDO_REDO_LOCK_CONFLICT|DATABASE_DEADLOCK)$/;
+	// The waits before each new try of a call refused by a busy Baserow (ms): 3.5 s at most for one call.
+	var BUSY_WAITS = [500, 1000, 2000];
+
+	function busy(e) {
+		return !!e && BUSY_ERRORS.test(text(e.baserowError));
+	}
+
+	// The api with each call refused by a busy Baserow made again after a short wait (BUSY_WAITS), never past
+	// maxMillis from now (none given: the waits only); still refused, the error goes on (retryable: the caller calls
+	// again with its state). Only a refusal is tried again here, never a lost answer (the write may be done: the next
+	// step reads what exists before writing). options.now and options.sleep replace the clock (the tests).
+	function patient(api, options, maxMillis) {
+		var now = options.now || function () { return new Date().getTime(); };
+		var sleep = options.sleep || function (ms) { java.lang.Thread.sleep(ms); };
+		var deadline = maxMillis != null ? now() + maxMillis : null;
+		var out = { online: api.online !== false };
+		Object.keys(api).forEach(function (name) {
+			if (typeof api[name] === "function") {
+				out[name] = function () {
+					for (var attempt = 0; ; attempt++) {
+						try {
+							return api[name].apply(api, arguments);
+						} catch (e) {
+							var wait = BUSY_WAITS[attempt];
+							if (!busy(e) || wait == null || (deadline != null && now() + wait > deadline)) {
+								throw e;
+							}
+							sleep(wait);
+						}
+					}
+				};
+			}
+		});
+		return out;
+	}
+
 	var WRITES = ["createWorkspace", "createDatabase", "createTable", "createField", "updateField", "createView",
 		"createViewFilter", "createViewSort", "createRows", "updateRows", "deleteApplication", "emptyTrash",
 		"createFilterGroup", "createViewGroupBy", "updateFieldOptions", "deleteView", "uploadFile", "createViewDecoration"];
@@ -2818,11 +2859,11 @@ var BaserowSchema = (function () {
 			return refusal;
 		}
 		var counter = { calls: 0 };
-		var run = new Run(schema, state, counted(api, counter), options, false, files);
 		var maxCalls = numberOrNull(options.maxCalls) || 40;
 		var maxMillis = numberOrNull(options.maxMillis) || 15000;
 		var now = options.now || function () { return new Date().getTime(); };
 		var start = now();
+		var run = new Run(schema, state, counted(patient(api, options, maxMillis), counter), options, false, files);
 		var ran = 0;
 		try {
 			while (state.cursor < plan.length - 1 && (ran === 0 || (counter.calls < maxCalls && now() - start < maxMillis))) {
@@ -3195,8 +3236,11 @@ var BaserowSchema = (function () {
 	// mode rollback: the base the state created deleted for good (deleteBase), or what it made in a base that existed
 	// deleted (undoRun), or nothing. The files the run uploaded stay in the user files of the account (Baserow has no API
 	// to delete one): the final answer lists them (uploadedFiles {key, visible_name, size}), never their Baserow name.
-	function rollback(api, rawState, rawOptions) {
+	function rollback(rawApi, rawState, rawOptions) {
 		var state = parseJson(rawState, "state", null) || {};
+		var options = parseJson(rawOptions, "options", {}) || {};
+		// a busy Baserow waited for within the budget of the undo (undoRun)
+		var api = rawApi ? patient(rawApi, options, numberOrNull(options.maxMillis) || 240000) : null;
 		var answer;
 		if (state.createdBase === true && numberOrNull(state.baseId) != null) {
 			answer = deleteBase(api, state.baseId, state.workspaceId);
@@ -3337,8 +3381,9 @@ var BaserowSchema = (function () {
 	// - update: rows to update, [{id, field_<id>: value}] (200 at most), the links of a second pass.
 	// Only the writable fields of the table are accepted (no computed field, no password). The answer gives, in the
 	// order of create, {key, id, existing} for each row, and the number of rows updated.
-	function writeRows(api, rawOptions) {
+	function writeRows(rawApi, rawOptions) {
 		var options = parseJson(rawOptions, "options", {}) || {};
+		var api = patient(rawApi, options, numberOrNull(options.maxMillis));
 		var tableId = numberOrNull(options.tableId);
 		if (tableId == null || tableId < 1) {
 			throw SchemaError("table_invalid", "A tableId is required.");
@@ -3429,8 +3474,9 @@ var BaserowSchema = (function () {
 	// mode upload: one file of a migration uploaded to the user files of the account, to set afterwards in a file field
 	// of a row (mode rows, the value [{name, visible_name}]). options.path: a file of <java.io.tmpdir>/c8o-file-transfer,
 	// checked by fileOf ({path, size, name} or null); the caller deletes the file.
-	function uploadFile(api, rawOptions, fileOf) {
+	function uploadFile(rawApi, rawOptions, fileOf) {
 		var options = parseJson(rawOptions, "options", {}) || {};
+		var api = patient(rawApi, options, numberOrNull(options.maxMillis));
 		var file = fileOf(text(options.path));
 		if (file == null) {
 			throw SchemaError("file_invalid", "path must be a file of the transfer folder.");
@@ -4702,7 +4748,8 @@ var BaserowSchema = (function () {
 	}
 
 	// The error of a Baserow_API_spec answer ({document: {object|array|error}}): a Baserow error (ERROR_..., detail)
-	// is final, an engine error (connection, timeout) or an answer that is not JSON can be retried.
+	// is final but a busy Baserow (BUSY_ERRORS) or a timeout, an engine error (connection, timeout) or an answer that
+	// is not JSON can be retried.
 	function answerError(response) {
 		var doc = response && (response.document || (response.doc && response.doc.document)) || response || {};
 		var object = doc.object;
@@ -4720,7 +4767,8 @@ var BaserowSchema = (function () {
 			}
 			var failure = SchemaError("baserow_error", text(object.error) + (detail ? ": " + text(detail) : ""));
 			failure.baserowError = text(object.error);
-			failure.retryable = /^ERROR_(?:MAX_LOCKS|DATABASE_DEADLOCK|TIMEOUT|.*_TIMEOUT)$/.test(failure.baserowError);
+			// a busy Baserow (a lock held by another operation) or a timeout: the same call can be made again
+			failure.retryable = busy(failure) || /^ERROR_(?:MAX_LOCKS|TIMEOUT|.*_TIMEOUT)$/.test(failure.baserowError);
 			return failure;
 		}
 		// an answer of Django itself (404 Not found, 405 Method not allowed): {detail} alone

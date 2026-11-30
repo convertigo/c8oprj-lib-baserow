@@ -11,6 +11,7 @@ comment: |
   mode workspaces: the workspaces of the user's account (id, name), with or without a base.
   Without baseId a new base is always created, in options.workspaceId or the workspace of the schema, which must be one of the user's workspaces.
   The answer (result, and the same as the JSON text json) holds status, state, map (key -> id of tables, fields, select options and views), progress, actions, warnings, error and retryable.
+  A write refused because Baserow is busy (409: a table or a field held by another operation, such as its own update of the search index, an undo/redo lock or a deadlock) is made again after 0.5, 1 then 2 s, within options.maxMillis (modes step, apply, rows, upload and rollback); still refused, the answer is an error with retryable true (and the state in modes step and rollback), to call again.
   schema, state and options are JSON strings. The Baserow account of the call, never the Baserow admin account: authorization (a JWT of the user's account), else email and password, else the account of the authenticated C8Oforms user (C8Oforms.BaserowAccountGet); without account the call is refused.
 jsonNativeOutput: true
 nativeExecution: true

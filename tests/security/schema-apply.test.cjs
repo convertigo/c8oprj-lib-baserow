@@ -263,6 +263,54 @@ test('a Baserow error is final, an engine error (connection, timeout) can be ret
   assert.equal(BaserowSchema.answerError({ document: {} }), null, 'a DELETE answers no content');
 });
 
+test('formscommon_SchemaApply step on a busy Baserow: a 409 lock conflict is waited out by the engine, a lasting one is answered retryable with the state', () => {
+  const waits = [];
+  global.java = { lang: { Thread: { sleep: (ms) => waits.push(ms) } } };
+  try {
+    const conflict = () => Object.assign(new Error('The requested table is already being updated or used by another operation.'),
+      { baserowError: 'ERROR_FAILED_TO_LOCK_TABLE_DUE_TO_CONFLICT' });
+    const run = (state) => BaserowSchema.engine.run({ mode: 'step', schema: JSON.stringify(fixture()), state: state && JSON.stringify(state), options: JSON.stringify({ workspaceId: 836 }) });
+    // once: the step goes on, no error
+    const once = engineHarness();
+    once.baserow.fail('createField', conflict(), { after: 1 });
+    let state = null;
+    let result;
+    for (let i = 0; i < 20; i++) {
+      result = run(state);
+      assert.notEqual(result.status, 'error', JSON.stringify(result.error));
+      state = result.state;
+      if (result.status !== 'running') break;
+    }
+    assert.equal(result.status, 'done');
+    assert.deepEqual(waits, [500]);
+    // lasting: retryable, with the state to call again, then done without duplicate
+    waits.length = 0;
+    const lasting = engineHarness();
+    for (let i = 0; i < 4; i++) lasting.baserow.fail('createField', conflict(), { after: i === 0 ? 1 : 0 });
+    state = null;
+    for (let i = 0; i < 20; i++) {
+      result = run(state);
+      state = result.state;
+      if (result.status !== 'running') break;
+    }
+    assert.equal(result.status, 'error');
+    assert.equal(result.retryable, true);
+    assert.equal(result.error.baserowError, 'ERROR_FAILED_TO_LOCK_TABLE_DUE_TO_CONFLICT');
+    assert.ok(result.state && result.state.baseId);
+    assert.deepEqual(waits, [500, 1000, 2000]);
+    for (let i = 0; i < 20; i++) {
+      result = run(state);
+      state = result.state;
+      if (result.status !== 'running') break;
+    }
+    assert.equal(result.status, 'done', JSON.stringify(result.error));
+    const names = lasting.baserow.db.fields.map((f) => `${f.table_id}.${f.name}`);
+    assert.equal(new Set(names).size, names.length, 'no field twice');
+  } finally {
+    delete global.java;
+  }
+});
+
 test('formscommon_SchemaApply workspaces: the workspaces of the user account, a workspace without base included, no token in the answer', () => {
   const { JWT } = engineHarness();
   const result = BaserowSchema.engine.run({ mode: 'workspaces' });
