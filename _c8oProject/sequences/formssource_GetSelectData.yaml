@@ -111,6 +111,28 @@ nativeExecution: true
     };
     var displayColumns = readDisplayColumns(jConfig);
     var displaySeparator = typeof jConfig.displaySeparator == "string" && jConfig.displaySeparator.length <= 10 ? jConfig.displaySeparator : " ";
+    // rowColumns (optional, convertigo/C8oForms choice row columns): the columns each option also carries, its row, as a grid
+    // gives the row selected: <select>.<Column> in the form. Only columns the source names in columns (50 at most), each once;
+    // none when the source names no column (it would read every field). Without rowColumns an option is as before.
+    var readRowColumns = function(config) {
+    	var list = config != null && Object.prototype.toString.call(config.rowColumns) == "[object Array]" ? config.rowColumns : [];
+    	var configured = config != null && Object.prototype.toString.call(config.columns) == "[object Array]" ? config.columns : [];
+    	var named = [];
+    	for (var iConfigured = 0; iConfigured < configured.length; iConfigured++) {
+    		if (configured[iConfigured] != null && typeof configured[iConfigured] != "object") {
+    			named.push(("" + configured[iConfigured]).replace(/^\s+|\s+$/g, ""));
+    		}
+    	}
+    	var columns = [];
+    	for (var iRow = 0; iRow < list.length && columns.length < 50; iRow++) {
+    		var column = list[iRow] == null || typeof list[iRow] == "object" ? "" : ("" + list[iRow]).replace(/^\s+|\s+$/g, "");
+    		if (column != "" && named.indexOf(column) != -1 && columns.indexOf(column) == -1) {
+    			columns.push(column);
+    		}
+    	}
+    	return columns;
+    };
+    var rowColumns = readRowColumns(jConfig);
     
     var appendUniqueColumn = function(targetColumns, targetColumnsMap, currentColumn) {
     	if (currentColumn == null) {
@@ -128,6 +150,9 @@ nativeExecution: true
     appendUniqueColumn(includeColumns, includeColumnsMap, value);
     for (var iDisplayColumn = 0; iDisplayColumn < displayColumns.length; iDisplayColumn++) {
     	appendUniqueColumn(includeColumns, includeColumnsMap, displayColumns[iDisplayColumn]);
+    }
+    for (var iRowColumn = 0; iRowColumn < rowColumns.length; iRowColumn++) {
+    	appendUniqueColumn(includeColumns, includeColumnsMap, rowColumns[iRowColumn]);
     }
     
     var filterColumns = [];
@@ -536,6 +561,8 @@ nativeExecution: true
   expression: |
     'include("js/utils.js");
     include("js/getFilter.js");
+    // rowColumns: the options of the columns of the rows of the options, answered as fields
+    rowFields = null;
     var structureByName = {};
     if ("structure" in this) {
     	if (!Array.isArray(structure)) {
@@ -891,17 +918,58 @@ nativeExecution: true
     		var html = ("" + separator).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/ /g, "&nbsp;");
     		return base_html + kept.join("<span>" + html + "</span>") + close_html;
     	};
+    	// rowColumns: the row of an option, each column as Baserow gives its value (a text or a number as is, a single select
+    	// { id, value, color }, a link or a multiple select a list of { id, value }, files a list of files), null when empty: the
+    	// viewer shows a cell from it as a grid of lean cells does, with the options of its column (fields of the answer)
+    	var rowOf = function(x) {
+    		var row = {};
+    		for (var iRowCell = 0; iRowCell < rowColumns.length; iRowCell++) {
+    			var rowColumn = rowColumns[iRowCell];
+    			row[rowColumn] = x[rowColumn] != null ? x[rowColumn] : null;
+    		}
+    		return row;
+    	};
+    	// the options of a column of the row that the viewer formats a cell with, as text (formssource_GetTableData lean_cells)
+    	var rowFieldOptions = function(field) {
+    		var options = { type: "" + field.type };
+    		var resolvedType = getResolvedFieldType(field);
+    		if (resolvedType != null) {
+    			options.resolvedType = "" + resolvedType;
+    		}
+    		var optionNames = ["date_format", "date_time_format", "duration_format", "number_decimal_places", "date_include_time"];
+    		for (var iOption = 0; iOption < optionNames.length; iOption++) {
+    			if (field[optionNames[iOption]] != undefined) {
+    				options[optionNames[iOption]] = "" + field[optionNames[iOption]];
+    			}
+    		}
+    		if (resolvedType == "date" || field.type == "date" || field.type == "created_on" || field.type == "last_modified") {
+    			options.timezone = getDateDisplayTimezone(field);
+    		}
+    		return options;
+    	};
+    	if (rowColumns.length > 0 && model != "true") {
+    		rowFields = {};
+    		for (var iRowField = 0; iRowField < rowColumns.length; iRowField++) {
+    			if (structureByName[rowColumns[iRowField]] != null) {
+    				rowFields[rowColumns[iRowField]] = rowFieldOptions(structureByName[rowColumns[iRowField]]);
+    			}
+    		}
+    	}
     	if (jConfig.displayValue) {
     		res = res
     				.map((x) => {
     					var displayResult = formatBaserowCell(x[displayValue] != null ? x[displayValue] : "", structureByName[displayValue], false);
     					var valueResult = formatBaserowCell(x[value] != null ? x[value] : "", structureByName[value], false);
     					var label = displayColumns.length > 1 ? joinDisplayHtml(displayColumns.map((column) => formatBaserowCell(x[column] != null ? x[column] : "", structureByName[column], false).innerHtml), displaySeparator) : base_html + displayResult.innerHtml;
-    					return {
+    					var option = {
     						displayValue: label,
     						value: valueResult.value,
     						type: "html"
-    				}
+    					};
+    					if (rowColumns.length > 0 && model != "true") {
+    						option.row = rowOf(x);
+    					}
+    					return option;
     		})
     	}
     	else if (jConfig.column) {
@@ -930,6 +998,22 @@ nativeExecution: true
       - SmartType: 
         - ↑mode: PLAIN
         - →→: value
+↓rowFieldsIf [steps.IfStep-1999000000201]: 
+  comment: rowColumns, the options of the columns of the row of each option, as formssource_GetTableData answers fields with lean_cells
+  condition: typeof rowFields != "undefined" && rowFields != null
+  ↓fields [steps.JsonToXmlStep-1999000000202]: 
+    jsonObject: 
+      - xmlizable: 
+        - ↑classname: com.twinsoft.convertigo.beans.steps.SmartType
+        - SmartType: 
+          - ↑mode: JS
+          - →→: rowFields
+    key: 
+      - xmlizable: 
+        - ↑classname: com.twinsoft.convertigo.beans.steps.SmartType
+        - SmartType: 
+          - ↑mode: PLAIN
+          - →→: fields
 ↓jIf [steps.IfStep-1999000000066]: 
   condition: model == "true" && "structure" in this
   ↓Sequence_JS [steps.SimpleStep-1999000000067]: 

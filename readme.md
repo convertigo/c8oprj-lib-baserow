@@ -23,6 +23,13 @@ neither sorts them. The fields stay the `columns` of the source (the hidden fiel
 grouped source with a view does not ask the c8oforms plugin (it does not read views): it groups the rows read through
 the view, and the aggregations only the plugin computes answer an error. An invalid `view_id` fails the read.
 
+The options of `formssource_GetSelectData` may also carry their row: `rowColumns` in its `forms_config` lists columns of
+the source (each one in `columns`, 50 at most) that each option gives under `row`, each value as Baserow gives it (a text
+or a number as is, a single select `{ id, value, color }`, a link or a multiple select a list of `{ id, value }`, files a
+list of files, `null` when empty), and the answer gives the options of those columns under `fields`, as
+`formssource_GetTableData` does with `lean_cells`. Those columns are read with the others; without `rowColumns`, or when
+the source names no `columns`, an option is `{ displayValue, value, type }` as before.
+
 ## Symbols
 This library uses the following symbols
 
