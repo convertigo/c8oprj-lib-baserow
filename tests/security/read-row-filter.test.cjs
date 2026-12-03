@@ -248,3 +248,63 @@ test('GetTableData RowFilter: the rows of the ids read with the account of the s
   out = run(rowFilter.plan(tree(leaf('id', 'higher_than', 15)), null, {}), { results: read, all_results: read, next_page: null, max_search_results: 1000 });
   assert.equal(out.rowFilterIncomplete, false);
 });
+
+// A sequence variable reaches the JavaScript of a step as a String object (the engine puts it in the scope with
+// Context.toObject: typeof "object"), a value returned by Java as a java.lang.String (a JavaObject). The filter of the
+// request is that variable itself when no published scope wraps it: the read of the owner of the source.
+const javaString = (text) => ({ toString: () => text });
+
+test('a filter or a sort given as a sequence variable (a String object, a java.lang.String) is read as its text', () => {
+  const request = tree(leaf('id', 'equal', '2'));
+  for (const value of [new String(request), javaString(request)]) {
+    const plan = rowFilter.plan(value, new String(''), { gridPage: new String('1'), gridPageSize: new String('10') });
+    assert.deepEqual(json([plan.active, plan.direct, plan.ids, plan.filter, plan.gridPage, plan.gridPageSize]), [true, true, ['2'], null, 1, 10]);
+  }
+  // the rest of the filter still goes to Baserow, the sort as well
+  const mixed = rowFilter.plan(new String(tree(leaf('id', 'higher_than', '3'), leaf('Name', 'contains', 'n'))),
+    new String(JSON.stringify({ sorts: [{ name: 'id', order: 'desc' }] })), {});
+  assert.deepEqual(json([mixed.direct, JSON.parse(mixed.filter), mixed.sort, mixed.rowSort]),
+    [false, { mode: 'AND', filters: [leaf('Name', 'contains', 'n')] }, null, { field: 'id', desc: true }]);
+  // without a condition on the row id or order the variable is left as it is; a tree already parsed is read as it is
+  const other = new String(tree(leaf('Name', 'equal', 'a')));
+  assert.equal(rowFilter.plan(other, null, {}).filter, other);
+  assert.equal(rowFilter.plan(new String('not json'), null, {}).active, false);
+  assert.equal(rowFilter.plan(JSON.parse(request), null, {}).direct, true);
+  assert.equal(rowFilter.plan(leaf('id', 'equal', 4), null, {}).direct, true);
+  // under the published scope of a respondent: unbounded, the exact path; bounded, Baserow keeps the scope
+  const scoped = vm.runInNewContext(fs.readFileSync(path.join(root, 'js/published_read_scope.js'), 'utf8') + '\nbindPublishedReadScope', {});
+  assert.equal(rowFilter.plan(scoped('', new String(request), null, null, false), null, {}).direct, true);
+  assert.equal(rowFilter.plan(scoped(new String('{"unbounded":true}'), new String(request), null, null, true), null, {}).direct, true);
+  const bounded = rowFilter.plan(scoped(new String(tree(leaf('Owner', 'equal', 'me'))), new String(request), null, null, true), null, {});
+  assert.deepEqual(json([bounded.active, bounded.direct, bounded.ids]), [true, false, ['2']]);
+});
+
+test('GetTableData ParseConfig: an id filter of the owner or of a respondent takes the exact path, as the engine gives the variables', () => {
+  const step = stepProperty(yaml, 'ParseConfig', 'expression').replace(/\$\{[^=}]+=([^}]*)\}/g, '$1');
+  const run = (user, scope, filter) => {
+    const sandbox = { log: { warn() {}, info() {}, debug() {} }, java: { lang: { System: { currentTimeMillis: () => Date.now() } } },
+      context: { getAuthenticatedUser: () => (user == null ? null : javaString(user)), project: { get: () => null } },
+      forms_config: new String(JSON.stringify({ table_id: 'W~>B~>Clients', table_id_int: 9, columns: ['Name'], hidden: [], source_owner: 'author', form_id: 'f1' })),
+      forms_tableFilter: new String(filter), forms_tableSort: null, forms_tableDistinct: null, forms_tableGroupBy: null,
+      forms_tableAggregations: null, model: null, max_search_results: null, grid_page: new String('1'), grid_page_size: new String('10'),
+      published_scope_filter: scope };
+    sandbox.include = (file) => vm.runInContext(fs.readFileSync(path.join(root, file), 'utf8'), sandbox);
+    vm.createContext(sandbox);
+    vm.runInContext(step, sandbox);
+    return sandbox;
+  };
+  // the request of the viewer for a grid filtered on "id equal {field}"
+  const request = '{"mode":"AND","filters":[{"field":"id","op":"equal","value":"2"}]}';
+  for (const [user, scope] of [['author', ''], ['respondent', '{"unbounded":true}'], [null, '{"unbounded":true}']]) {
+    const out = run(user, scope, request);
+    assert.deepEqual(json([out.rowFilter.active, out.rowFilter.direct, out.rowFilter.ids, out.filterExpression, out.max_search_results]),
+      [true, true, ['2'], null, 1], `${user} ${scope}`);
+  }
+  // bounded by the scope of a respondent: the rows Baserow answers for the scope, kept by their id
+  const bounded = run('respondent', tree(leaf('Owner', 'equal', 'me')), request);
+  assert.deepEqual(json([bounded.rowFilter.active, bounded.rowFilter.direct, JSON.parse(bounded.filterExpression)]),
+    [true, false, { mode: 'AND', filters: [{ mode: 'AND', filters: [leaf('Owner', 'equal', 'me')] }] }]);
+  // a filter without the row id or order still goes to Baserow whole
+  const plain = run('author', '', tree(leaf('Name', 'equal', 'a')));
+  assert.deepEqual([plain.rowFilter.active, String(plain.filterExpression)], [false, tree(leaf('Name', 'equal', 'a'))]);
+});

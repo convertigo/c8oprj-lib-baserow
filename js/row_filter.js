@@ -35,11 +35,14 @@ var baserowRowFilter = (function () {
 	var modeOf = function (node) {
 		return text(node.mode).toUpperCase() == "OR" ? "OR" : "AND";
 	};
+	// The filter as a tree: a tree already parsed (a group or a condition) as it is, any other value read as JSON text. A
+	// sequence variable is a String object in Rhino (typeof "object", Context.toObject of the engine), or a java.lang.String:
+	// the filter of the request reaches the plan so when no published scope wraps it (the owner of the source).
 	var parse = function (value) {
 		if (value == null) {
 			return null;
 		}
-		if (typeof value == "object") {
+		if (typeof value == "object" && (isGroup(value) || typeof value.field == "string")) {
 			return value;
 		}
 		var raw = trim(value);
