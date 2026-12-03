@@ -159,3 +159,39 @@ test('RowFilesRead: Private, checked before any read, a read of the source with 
   // no single quote in a YAML step written between single quotes, no empty unindented line
   assert.doesNotMatch(yaml, /\n\n/);
 });
+
+// The limits checked on the sizes Baserow gives answer the error of checkLimits with its details: C8Oforms tells the
+// user "too large" or "too many files" (lib_BaseRow 1.2.0-beta38 answered the whole { error } of checkLimits, so the
+// details "undefined" of a 104).
+test('ReadRowFiles: files beyond the limits answer too_large or too_many, with their message', () => {
+  const { stepProperty } = require('./read-yaml-steps.cjs');
+  const step = stepProperty(read('_c8oProject/sequences/RowFilesRead.yaml'), 'ReadRowFiles', 'expression');
+  const files = [{ name: 'a.pdf', visible_name: 'A.pdf', url: 'https://files.example/a.pdf', size: 700, mime_type: 'application/pdf' },
+    { name: 'b.pdf', visible_name: 'B.pdf', url: 'https://files.example/b.pdf', size: 600, mime_type: 'application/pdf' }];
+  const run = (maxCount, maxBytes) => {
+    const calls = [];
+    const sandbox = vm.createContext({
+      java: fakeJava(), log: { warn: (message) => calls.push(['warn', message]) },
+      context: { getAuthenticatedUser: () => new String('author') },
+      forms_config: new String(JSON.stringify(CONFIG)), published_scope_filter: '', max_search_results: '1000',
+      rowFilesAuthorization: new String('JWT abc'),
+      rowFilesPlan: rowFiles.plan(CONFIG, '7', 'Contract', maxCount, maxBytes),
+      jsonAnswer: (answer) => answer,
+      callNative: (requestable, vars) => { calls.push([requestable, vars.row_id]); return { id: 7, Name: 'x', Contract: files }; },
+    });
+    sandbox.include = (file) => { if (file !== 'js/common.js') { vm.runInContext(read(file), sandbox); } };
+    vm.runInContext(step, sandbox);
+    return { sandbox, calls };
+  };
+  for (const [maxCount, maxBytes, details] of [[5, 1000, 'too_large'], [1, 100000, 'too_many']]) {
+    const { sandbox, calls } = run(maxCount, maxBytes);
+    assert.deepEqual(plain(calls), [['lib_BaseRow.Baserow_API_spec._api_database_rows_table__table_id___row_id___GET_raw', '7']]);
+    assert.equal(sandbox.rowFilesResult, null);
+    assert.equal(sandbox.rowFilesError.details, details);
+    assert.match(sandbox.rowFilesError.message, details === 'too_large' ? /^The files of this row weigh / : /^This row has 2 files, 1 at most\.$/);
+  }
+  // the error step answers these details and this message (code 104)
+  const errorStep = read('_c8oProject/sequences/RowFilesRead.yaml').slice(read('_c8oProject/sequences/RowFilesRead.yaml').indexOf('↓IfReadError ['));
+  assert.match(errorStep, /→→: rowFilesError\.details\n/);
+  assert.match(errorStep, /→→: rowFilesError\.message\n/);
+});

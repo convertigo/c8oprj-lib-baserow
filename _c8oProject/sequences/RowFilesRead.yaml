@@ -186,7 +186,9 @@ nativeExecution: true
     		}
     		else {
     			var rowFilesCell = baserowRowFiles.cell(rowFilesRow, rowFilesPlan.column);
-    			rowFilesError = rowFilesCell.error != null ? rowFilesCell.error : baserowRowFiles.checkLimits(rowFilesCell.files, rowFilesPlan.maxCount, rowFilesPlan.maxBytes);
+    			// checkLimits answers { error: { details, message } } or null: its error, with its details (too_many, too_large)
+    			var rowFilesLimits = rowFilesCell.error != null ? null : baserowRowFiles.checkLimits(rowFilesCell.files, rowFilesPlan.maxCount, rowFilesPlan.maxBytes);
+    			rowFilesError = rowFilesCell.error != null ? rowFilesCell.error : (rowFilesLimits != null ? rowFilesLimits.error : null);
     			if (rowFilesError == null) {
     				var rowFilesRead = baserowRowFiles.download(rowFilesCell.files, rowFilesPlan.maxBytes, function (url) {
     					var connection = new java.net.URL(url).openConnection();
