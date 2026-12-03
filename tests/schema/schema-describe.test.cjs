@@ -226,3 +226,80 @@ test('with linked false, the tables asked only: a link to another table is left 
   // the default is unchanged: the tables they link come with them
   assert.equal(BaserowSchema.describe(baserow.api, { tables: [{ path: path('Sociétés') }] }).counts.tables, 3);
 });
+
+// Two tables of a game (convertigo/C8oForms, nocode-baserow-schema-get on one table): Mouvements links Étages and
+// reads one of its fields by lookup() in a formula.
+function game(category) {
+  const baserow = fakeBaserow();
+  const api = baserow.api;
+  const db = api.createDatabase(WORKSPACE, 'Jeu');
+  const floors = api.createTable(db.id, { name: 'Étages', data: [['Nom']], first_row_header: true }).id;
+  const moves = api.createTable(db.id, { name: 'Mouvements', data: [['Libellé']], first_row_header: true }).id;
+  const shops = api.createTable(db.id, { name: 'Boutiques', data: [['Nom']], first_row_header: true }).id;
+  api.createField(shops, { name: 'Catégorie (texte)', type: 'text' });
+  const shop = api.createField(floors, { name: 'Boutique', type: 'link_row', link_row_table_id: shops, has_related_field: true });
+  category(baserow, { floors, shops, shop });
+  api.createField(moves, { name: 'Étage', type: 'link_row', link_row_table_id: floors, has_related_field: true });
+  api.createField(moves, { name: 'Montant', type: 'number' });
+  api.createField(moves, { name: 'Catégorie étage', type: 'formula', formula: "join(lookup('Étage', 'Catégorie'), '')" });
+  api.createField(moves, { name: 'Résumé', type: 'formula', formula: "concat(field('Catégorie étage'), ' ', totext(field('Montant')))" });
+  return { baserow, floors, moves };
+}
+
+test('a formula reading by lookup() a field left out of the linked table is left out with it, the read goes on', () => {
+  // Étages.Catégorie: a field describe cannot carry (its type)
+  const { baserow, floors, moves } = game((bw, t) => {
+    bw.db.fields.push({ id: 990001, table_id: t.floors, name: 'Catégorie', type: 'multiple_collaborators', primary: false });
+  });
+  for (const tables of [[{ id: floors }], [{ id: floors }, { id: moves }]]) {
+    const described = BaserowSchema.describe(baserow.api, { tables });
+    assert.equal(described.status, 'ok');
+    assert.deepEqual(described.omitted, [
+      { table: 'Étages', field: 'Catégorie', type: 'multiple_collaborators', reason: 'type' },
+      { table: 'Mouvements', field: 'Catégorie étage', type: 'formula', reason: 'reference',
+        detail: "lookup('Étage', 'Catégorie'): the field Catégorie of table Étages is left out." },
+      { table: 'Mouvements', field: 'Résumé', type: 'formula', reason: 'reference' }
+    ]);
+    const schema = described.bases[0].schema;
+    assert.deepEqual(schema.tables.find((t) => t.name === 'Mouvements').fields.map((f) => f.name), ['Étage', 'Montant']);
+    assert.doesNotThrow(() => BaserowSchema.normalizeSchema(JSON.parse(JSON.stringify(schema))));
+  }
+});
+
+test('a formula reading by lookup() a field the linked table keeps stays, read alone or with its base', () => {
+  const { baserow, floors } = game((bw, t) => {
+    bw.api.createField(t.floors, { name: 'Catégorie', type: 'formula', formula: "join(lookup('Boutique', 'Catégorie (texte)'), '')" });
+  });
+  const one = BaserowSchema.describe(baserow.api, { tables: [{ id: floors }] });
+  const all = BaserowSchema.describe(baserow.api, { tables: baserow.db.tables.map((t) => ({ id: t.id })) });
+  for (const described of [one, all]) {
+    assert.deepEqual(described.omitted, []);
+    const moves = described.bases[0].schema.tables.find((t) => t.name === 'Mouvements');
+    assert.deepEqual(moves.fields.find((f) => f.name === 'Catégorie étage'),
+      { key: 'Catégorie étage', name: 'Catégorie étage', type: 'formula', formula: "join(lookup('Étage', 'Catégorie'), '')" });
+  }
+});
+
+test('a computed field the engine cannot resolve is left out with the reason of the engine, never the whole read', () => {
+  // the field of a pair of links that makes it is left out (its name holds ~>): its related field in Étages is kept by
+  // the rules, a count through it is not resolved by the engine
+  const { baserow, floors } = game((bw, t) => {
+    bw.api.createField(t.floors, { name: 'Catégorie', type: 'text' });
+    const rel = bw.db.fields.find((f) => f.id === t.shop.link_row_related_field_id);
+    rel.name = 'Étages ~> liés';
+    // the link of the pair with the smaller id is the one of Boutiques
+    const own = bw.db.fields.find((f) => f.id === t.shop.id);
+    [own.id, rel.id] = [rel.id, own.id];
+    own.link_row_related_field_id = rel.id;
+    rel.link_row_related_field_id = own.id;
+    bw.api.createField(t.floors, { name: 'Nb boutiques', type: 'count', through_field_id: own.id });
+  });
+  const described = BaserowSchema.describe(baserow.api, { tables: [{ id: floors }] });
+  assert.equal(described.status, 'ok');
+  const dropped = described.omitted.find((o) => o.field === 'Nb boutiques');
+  assert.equal(dropped.reason, 'reference');
+  assert.match(dropped.detail, /Field Étages\.Nb boutiques: no field Boutique in table Étages/);
+  const floorsTable = described.bases[0].schema.tables.find((t) => t.name === 'Étages');
+  assert.ok(!floorsTable.fields.some((f) => f.name === 'Nb boutiques'));
+  assert.doesNotThrow(() => BaserowSchema.normalizeSchema(JSON.parse(JSON.stringify(described.bases[0].schema))));
+});

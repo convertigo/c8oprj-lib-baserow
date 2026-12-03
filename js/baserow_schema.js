@@ -485,22 +485,30 @@ var BaserowSchema = (function () {
 				keys[field.key] = names[lower(field.name)] = true;
 			});
 		});
-		// references of the computed fields, formulas included
+		// references of the computed fields, formulas included; a refusal names the field (computedTable, computedField)
 		schema.tables.forEach(function (table) {
 			allFields(table).forEach(function (field) {
 				var label = "Field " + table.key + "." + field.key;
-				if (field.type === "lookup" || field.type === "rollup" || field.type === "count") {
-					var link = requireField(table, field.through, label);
-					if (link.type !== "link_row") {
-						throw SchemaError("schema_invalid", label + ": through " + field.through + " is not a link_row field.");
+				try {
+					if (field.type === "lookup" || field.type === "rollup" || field.type === "count") {
+						var link = requireField(table, field.through, label);
+						if (link.type !== "link_row") {
+							throw SchemaError("schema_invalid", label + ": through " + field.through + " is not a link_row field.");
+						}
+						field.through = link.key;
+						if (field.type !== "count") {
+							field.targetField = requireField(findTable(schema, link.targetTable), field.targetField, label).key;
+						}
 					}
-					field.through = link.key;
-					if (field.type !== "count") {
-						field.targetField = requireField(findTable(schema, link.targetTable), field.targetField, label).key;
+					if (field.type === "formula") {
+						translateFormula(schema, table, field.formula);
 					}
-				}
-				if (field.type === "formula") {
-					translateFormula(schema, table, field.formula);
+				} catch (e) {
+					if (e && e.code === "schema_invalid" && e.computedTable == null) {
+						e.computedTable = table.key;
+						e.computedField = field.key;
+					}
+					throw e;
 				}
 			});
 		});
@@ -3584,6 +3592,21 @@ var BaserowSchema = (function () {
 		return names;
 	}
 
+	// The fields a formula reaches through a link: lookup('<link>', '<field of the linked table>'), as {link, field}.
+	function formulaLookups(formula) {
+		var pairs = [];
+		var literal = "(?:'((?:\\\\.|[^'\\\\])*)'|\"((?:\\\\.|[^\"\\\\])*)\")";
+		var unescape = function (single, double) {
+			return (single != null ? single : double).replace(/\\(.)/g, "$1");
+		};
+		var re = new RegExp("\\blookup\\(\\s*" + literal + "\\s*,\\s*" + literal + "\\s*\\)", "g");
+		var m;
+		while ((m = re.exec(formula)) !== null) {
+			pairs.push({ link: unescape(m[1], m[2]), field: unescape(m[3], m[4]) });
+		}
+		return pairs;
+	}
+
 	// The id of a select option, a linked row or a user as a row of the API gives it (an object, or the id written).
 	function idOf(value) {
 		return numberOrNull(value && typeof value === "object" ? value.id : value);
@@ -3928,32 +3951,105 @@ var BaserowSchema = (function () {
 		var known = function (t, name) {
 			return t.kept[name] != null || t.primary.name === name;
 		};
-		for (var changed = true; changed;) {
-			changed = false;
-			tables.forEach(function (t) {
-				t.specs = t.specs.filter(function (spec) {
-					var ok = true;
-					if (spec.type === "lookup" || spec.type === "rollup" || spec.type === "count") {
-						var link = t.kept[spec.through];
-						var linkTarget = link && (link.spec ? link.spec.targetTable : tableKey[numberOrNull(link.field.link_row_table_id)]);
-						ok = link != null && (spec.type === "count" || (byKey[linkTarget] != null && known(byKey[linkTarget], spec.targetField)));
-					}
-					if (spec.type === "formula") {
-						ok = formulaNames(spec.formula).every(function (n) { return known(t, n); });
-					}
-					if (!ok) {
-						delete t.kept[spec.name];
-						opts.omitted.push({ table: t.key, field: spec.name, type: spec.type, reason: "reference" });
+		// the table a link kept in t reaches (the field of the pair, or its related field), or null
+		var reached = function (t, name) {
+			var link = t.kept[name];
+			if (!link || (link.spec && link.spec.type !== "link_row")) {
+				return null;
+			}
+			return byKey[link.spec ? link.spec.targetTable : tableKey[numberOrNull(link.field.link_row_table_id)]] || null;
+		};
+		// why a formula of t cannot be kept, or null: a field of its table left out, or by lookup('<link>', '<field>') a
+		// field left out of the linked table (detail names it: that table may be read whole while the field is not)
+		var formulaGap = function (t, formula) {
+			var names = formulaNames(formula);
+			for (var n = 0; n < names.length; n++) {
+				if (!known(t, names[n])) {
+					return {};
+				}
+			}
+			var lookups = formulaLookups(formula);
+			for (var l = 0; l < lookups.length; l++) {
+				var target = reached(t, lookups[l].link);
+				if (!target || !known(target, lookups[l].field)) {
+					return { detail: "lookup('" + lookups[l].link + "', '" + lookups[l].field + "'): " +
+						(target ? "the field " + lookups[l].field + " of table " + target.key + " is left out" : lookups[l].link + " is not a link kept") + "." };
+				}
+			}
+			return null;
+		};
+		var leaveOut = function (t, spec, gap) {
+			var item = { table: t.key, field: spec.name, type: spec.type, reason: "reference" };
+			if (gap && gap.detail) {
+				item.detail = gap.detail;
+			}
+			opts.omitted.push(item);
+		};
+		var prune = function () {
+			for (var changed = true; changed;) {
+				changed = false;
+				tables.forEach(function (t) {
+					t.specs = t.specs.filter(function (spec) {
+						var gap = null;
+						if (spec.type === "lookup" || spec.type === "rollup" || spec.type === "count") {
+							var link = t.kept[spec.through];
+							var linkTarget = link && (link.spec ? link.spec.targetTable : tableKey[numberOrNull(link.field.link_row_table_id)]);
+							gap = link != null && (spec.type === "count" || (byKey[linkTarget] != null && known(byKey[linkTarget], spec.targetField))) ? null : {};
+						}
+						if (spec.type === "formula") {
+							gap = formulaGap(t, spec.formula);
+						}
+						if (gap) {
+							delete t.kept[spec.name];
+							leaveOut(t, spec, gap);
+							changed = true;
+						}
+						return !gap;
+					});
+					var primaryGap = t.primary.type === "formula" ? formulaGap(t, t.primary.formula) : null;
+					if (primaryGap) {
+						leaveOut(t, t.primary, primaryGap);
+						t.primary = { key: t.primary.name, name: t.primary.name, type: "text" };
 						changed = true;
 					}
-					return ok;
 				});
-				if (t.primary.type === "formula" && !formulaNames(t.primary.formula).every(function (n) { return known(t, n); })) {
-					opts.omitted.push({ table: t.key, field: t.primary.name, type: "formula", reason: "reference" });
-					t.primary = { key: t.primary.name, name: t.primary.name, type: "text" };
-					changed = true;
+			}
+		};
+		prune();
+		// what the engine still cannot resolve in a computed field (a reference the rules above do not see) leaves that
+		// field out, with the reason of the engine, then the fields that name it: never the whole read (C8Oforms #1836)
+		var structure = function () {
+			return {
+				format: FORMAT, formatVersion: 1, key: "describe-" + base.id, version: "1", base: { defaultName: base.name },
+				tables: tables.map(function (t) {
+					return { key: t.key, name: t.key, primaryField: t.primary, fields: t.specs };
+				})
+			};
+		};
+		for (var guard = 0; guard < 1000; guard++) {
+			var unresolved = null;
+			try {
+				normalizeSchema(JSON.parse(JSON.stringify(structure())));
+			} catch (e) {
+				var failedTable = e && e.computedTable != null ? byKey[e.computedTable] : null;
+				var failedSpec = failedTable ? (failedTable.primary.key === e.computedField ? failedTable.primary :
+					failedTable.specs.filter(function (s) { return s.key === e.computedField; })[0]) : null;
+				if (!failedSpec || !contains(["lookup", "rollup", "count", "formula"], failedSpec.type)) {
+					throw e;
 				}
-			});
+				unresolved = { t: failedTable, spec: failedSpec, detail: text(e.message) };
+			}
+			if (!unresolved) {
+				break;
+			}
+			leaveOut(unresolved.t, unresolved.spec, { detail: unresolved.detail });
+			if (unresolved.spec === unresolved.t.primary) {
+				unresolved.t.primary = { key: unresolved.spec.name, name: unresolved.spec.name, type: "text" };
+			} else {
+				unresolved.t.specs = unresolved.t.specs.filter(function (s) { return s !== unresolved.spec; });
+				delete unresolved.t.kept[unresolved.spec.name];
+			}
+			prune();
 		}
 		// the rows, read with the account: what it reads is what it may read
 		var readIds = {};
