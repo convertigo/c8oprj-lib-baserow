@@ -8,6 +8,8 @@ function fakeBaserow(options) {
     workspaces: (opts.workspaces || [{ id: 836, name: 'Convertigo NoCode Databases - user@example.com' }]).map((w) => ({ ...w })),
     applications: [],
     trash: [],
+    // workspaces deleted (in the trash until it is emptied)
+    trashedWorkspaces: [],
     tables: [],
     fields: [],
     views: [],
@@ -161,6 +163,25 @@ function fakeBaserow(options) {
     }),
     emptyTrash: call('emptyTrash', (workspaceId, applicationId) => {
       db.trash = db.trash.filter((a) => !(a.workspace.id === workspaceId && a.id === applicationId));
+    }),
+    // GET /api/applications/workspace/{id}/ and GET /api/trash/workspace/{id}/ (its results)
+    listWorkspaceApplications: call('listWorkspaceApplications', (workspaceId) => {
+      if (!db.workspaces.some((w) => w.id === workspaceId)) throw baserowError('ERROR_GROUP_DOES_NOT_EXIST');
+      return copy(db.applications.filter((a) => a.workspace.id === workspaceId));
+    }),
+    listWorkspaceTrash: call('listWorkspaceTrash', (workspaceId) => copy(db.trash.filter((a) => a.workspace.id === workspaceId)
+      .map((a) => ({ id: a.id, trash_item_type: 'application', trash_item_id: a.id, name: a.name })))),
+    // DELETE /api/workspaces/{id}/ (to the trash, with its applications), DELETE /api/trash/workspace/{id}/ (for good)
+    deleteWorkspace: call('deleteWorkspace', (workspaceId) => {
+      const at = db.workspaces.findIndex((w) => w.id === workspaceId);
+      if (at < 0) throw baserowError('ERROR_GROUP_DOES_NOT_EXIST');
+      db.trashedWorkspaces.push(db.workspaces.splice(at, 1)[0]);
+      db.trash.push(...db.applications.filter((a) => a.workspace.id === workspaceId));
+      db.applications = db.applications.filter((a) => a.workspace.id !== workspaceId);
+    }),
+    emptyWorkspaceTrash: call('emptyWorkspaceTrash', (workspaceId) => {
+      db.trash = db.trash.filter((a) => a.workspace.id !== workspaceId);
+      db.trashedWorkspaces = db.trashedWorkspaces.filter((w) => w.id !== workspaceId);
     }),
     // GET /api/applications/: the bases of the account with their tables
     listApplications: call('listApplications', () => copy(db.applications.map((a) => ({

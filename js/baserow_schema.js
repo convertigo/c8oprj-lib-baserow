@@ -3005,6 +3005,45 @@ var BaserowSchema = (function () {
 		return { status: "deleted", baseId: id, workspaceId: workspace };
 	}
 
+	// The workspace a run created (state.createdWorkspace: create.workspace and a workspaceName no workspace of the user
+	// had), deleted for good once the base of the run is deleted (rollback, options.deleteCreatedWorkspace): only that
+	// workspace, still one of the user's, still under the name the run gave it, and empty (no application, nothing in its
+	// trash). Anything else keeps it, with the reason. Never an error of the rollback: the base is already deleted.
+	function deleteCreatedWorkspace(api, state) {
+		var id = numberOrNull(state.workspaceId);
+		var name = text(state.workspaceName);
+		var kept = function (reason, e) {
+			var out = { status: "kept", workspaceId: id, workspaceName: name, reason: reason };
+			if (e) {
+				out.error = errorOf(e);
+			}
+			return out;
+		};
+		if (state.createdWorkspace !== true || id == null) {
+			return kept("not_created");
+		}
+		if (!api || api.online === false) {
+			return kept("offline");
+		}
+		try {
+			var workspace = api.listWorkspaces().filter(function (w) { return numberOrNull(w.id) === id; })[0];
+			if (!workspace) {
+				return kept("not_in_catalog");
+			}
+			if (lower(workspace.name) !== lower(name)) {
+				return kept("renamed");
+			}
+			if (api.listWorkspaceApplications(id).length || api.listWorkspaceTrash(id).length) {
+				return kept("not_empty");
+			}
+			api.deleteWorkspace(id);
+			api.emptyWorkspaceTrash(id);
+			return { status: "deleted", workspaceId: id, workspaceName: text(workspace.name) };
+		} catch (e) {
+			return kept("delete_failed", e);
+		}
+	}
+
 	// ---- rollback of a run in a base that existed --------------------------------------------------------------------
 
 	// The most rows of one delete (a Baserow batch call holds 200 rows at most).
@@ -3242,8 +3281,10 @@ var BaserowSchema = (function () {
 	}
 
 	// mode rollback: the base the state created deleted for good (deleteBase), or what it made in a base that existed
-	// deleted (undoRun), or nothing. The files the run uploaded stay in the user files of the account (Baserow has no API
-	// to delete one): the final answer lists them (uploadedFiles {key, visible_name, size}), never their Baserow name.
+	// deleted (undoRun), or nothing. With options.deleteCreatedWorkspace, then, the workspace the run created, deleted for
+	// good when it is empty (deleteCreatedWorkspace; the answer tells it: workspace {status deleted or kept, reason}). The
+	// files the run uploaded stay in the user files of the account (Baserow has no API to delete one): the final answer
+	// lists them (uploadedFiles {key, visible_name, size}), never their Baserow name.
 	function rollback(rawApi, rawState, rawOptions) {
 		var state = parseJson(rawState, "state", null) || {};
 		var options = parseJson(rawOptions, "options", {}) || {};
@@ -3264,6 +3305,9 @@ var BaserowSchema = (function () {
 			});
 			if (uploaded.length) {
 				answer.uploadedFiles = uploaded;
+			}
+			if (bool(options.deleteCreatedWorkspace, false) && state.createdWorkspace === true) {
+				answer.workspace = deleteCreatedWorkspace(api, state);
 			}
 		}
 		return answer;
@@ -4785,6 +4829,15 @@ var BaserowSchema = (function () {
 			emptyTrash: function (workspaceId, applicationId) {
 				json("_api_trash_workspace__workspace_id___DELETE", { workspace_id: id(workspaceId), application_id: id(applicationId) });
 			},
+			// the applications of one workspace, and what its trash holds (the first page is enough to know it holds something)
+			listWorkspaceApplications: function (workspaceId) { return list(json("_api_applications_workspace__workspace_id___GET", { workspace_id: id(workspaceId) }).array); },
+			listWorkspaceTrash: function (workspaceId) {
+				var answer = json("_api_trash_workspace__workspace_id___GET", { workspace_id: id(workspaceId) }).object;
+				return list(answer && answer.results);
+			},
+			// a workspace to the trash, then its trash emptied: the workspace deleted for good
+			deleteWorkspace: function (workspaceId) { json("_api_workspaces__workspace_id___DELETE", { workspace_id: id(workspaceId) }); },
+			emptyWorkspaceTrash: function (workspaceId) { json("_api_trash_workspace__workspace_id___DELETE", { workspace_id: id(workspaceId) }); },
 			listTables: function (databaseId) { return list(json("_api_database_tables_database__database_id___GET", { database_id: id(databaseId) }).array); },
 			createTable: function (databaseId, value) {
 				return json("_api_database_tables_database__database_id___POST", { database_id: id(databaseId), __body: body(value) }).object;
@@ -5027,7 +5080,8 @@ var BaserowSchema = (function () {
 			}
 			if (mode === "rollback") {
 				var state = parseJson(params.state, "state", null) || {};
-				if ((state.createdBase !== true || numberOrNull(state.baseId) == null) && !undoCount(state.undo)) {
+				var workspaceToDelete = bool(options.deleteCreatedWorkspace, false) && state.createdWorkspace === true && numberOrNull(state.workspaceId) != null;
+				if ((state.createdBase !== true || numberOrNull(state.baseId) == null) && !undoCount(state.undo) && !workspaceToDelete) {
 					return rollback(null, state, options);
 				}
 				return rollback(engineApiFor(params), state, options);
