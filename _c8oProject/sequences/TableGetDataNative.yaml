@@ -282,6 +282,172 @@ nativeExecution: true
       var SINGLE_SELECT_ID_FILTERS = ["single_select_equal", "single_select_not_equal", "single_select_is_any_of", "single_select_is_none_of"];
       var MULTIPLE_SELECT_ID_FILTERS = ["multiple_select_has", "multiple_select_has_not"];
       
+      // A value naming several options or linked rows in a filter that compares one (#filter-several-values): a list, or a text of labels or
+      // ids separated by commas, as a reference to a multiple select cell gives it ("Red, Blue"). Baserow compares one
+      // option id (multiple_select_has, single_select_equal) or one row id (link_row_has): the label of no option, or a text
+      // of several, kept no row. Such a value keeps the rows matching any of them (has, is, equal) or none of them (has not,
+      // is not, not equal):
+      // - single select: single_select_is_any_of / single_select_is_none_of with the ids;
+      // - multiple select: an OR group of multiple_select_has / an AND group of multiple_select_has_not, one id each;
+      // - link row: an OR group of link_row_has / an AND group of link_row_has_not, one row id each (ids only: the label of
+      //   a linked row is no row id).
+      // A text that is a label or an id as a whole stays one option (a label may hold a comma), and a text is cut at a comma
+      // only where every part is an option: any other value is sent as before.
+      var MAX_LIST_FILTER_VALUES = 200;
+      
+      function selectOptionsOf(fieldDefinition) {
+      	var options = fieldDefinition != null ? fieldDefinition.select_options : null;
+      	return Array.isArray(options) ? options : (options != null ? [options] : []);
+      }
+      
+      function trimFilterText(value) {
+      	return ("" + value).replace(/^\s+|\s+$/g, "");
+      }
+      
+      // The id of the option a text names: its id, else its label; null when it names no option.
+      function findSelectOptionId(options, value) {
+      	var text = trimFilterText(value);
+      	var labelId = null;
+      	for (var iOption = 0; iOption < options.length; iOption++) {
+      		if (options[iOption] == null) {
+      			continue;
+      		}
+      		if (("" + options[iOption].id) === text) {
+      			return text;
+      		}
+      		if (labelId == null && ("" + options[iOption].value) === text) {
+      			labelId = "" + options[iOption].id;
+      		}
+      	}
+      	return labelId;
+      }
+      
+      // The ids a list of options or linked rows names, in its order, once each: null when an entry names none.
+      function listFilterIds(entries, findId) {
+      	var ids = [];
+      	for (var iEntry = 0; iEntry < entries.length; iEntry++) {
+      		var entry = entries[iEntry];
+      		if (entry == null || trimFilterText(typeof entry == "object" ? JSON.stringify(entry) : entry) === "") {
+      			continue;
+      		}
+      		var id = null;
+      		if (typeof entry == "object") {
+      			// an option or a linked row as a row gives it: {id, value} (its id, else its label)
+      			id = entry.id != null ? findId(entry.id) : null;
+      			if (id == null && entry.value != null && typeof entry.value != "object") {
+      				id = findId(entry.value);
+      			}
+      		}
+      		else {
+      			id = findId(entry);
+      		}
+      		if (id == null) {
+      			return null;
+      		}
+      		if (ids.indexOf(id) == -1) {
+      			ids.push(id);
+      		}
+      	}
+      	return ids;
+      }
+      
+      // The ids a value names: a list entry by entry; a text as a whole, else cut at the commas where every part names one
+      // (the fewest parts, a label holding a comma kept whole). null when the value names none of them, or any other thing.
+      function filterValueIds(value, findId) {
+      	if (value == null) {
+      		return null;
+      	}
+      	if (Array.isArray(value)) {
+      		return value.length > MAX_LIST_FILTER_VALUES ? null : listFilterIds(value, findId);
+      	}
+      	if (typeof value == "object") {
+      		return listFilterIds([value], findId);
+      	}
+      	var whole = findId(value);
+      	if (whole != null) {
+      		return [whole];
+      	}
+      	var parts = ("" + value).split(",");
+      	if (parts.length < 2 || parts.length > MAX_LIST_FILTER_VALUES) {
+      		return null;
+      	}
+      	// cuts[i]: the ids of the first i parts, cut into parts that each name one (null: no such cut)
+      	var cuts = [[]];
+      	for (var iEnd = 1; iEnd <= parts.length; iEnd++) {
+      		cuts[iEnd] = null;
+      		for (var iStart = 0; iStart < iEnd && cuts[iEnd] == null; iStart++) {
+      			if (cuts[iStart] == null) {
+      				continue;
+      			}
+      			var piece = parts.slice(iStart, iEnd).join(",");
+      			if (trimFilterText(piece) === "") {
+      				cuts[iEnd] = cuts[iStart];
+      				continue;
+      			}
+      			var pieceId = findId(piece);
+      			if (pieceId != null) {
+      				cuts[iEnd] = cuts[iStart].indexOf(pieceId) == -1 ? cuts[iStart].concat([pieceId]) : cuts[iStart];
+      			}
+      		}
+      	}
+      	var ids = cuts[parts.length];
+      	return ids != null && ids.length > 0 ? ids : null;
+      }
+      
+      // The id of a linked row: a whole number.
+      function findLinkRowId(value) {
+      	var text = trimFilterText(value);
+      	return /^[1-9]\d{0,17}$/.test(text) ? text : null;
+      }
+      
+      function filterGroupOf(fieldName, type, ids, mode) {
+      	var filters = [];
+      	for (var iId = 0; iId < ids.length; iId++) {
+      		filters.push({ field: fieldName, type: type, value: ids[iId] });
+      	}
+      	return { group: { filter_type: mode, filters: filters } };
+      }
+      
+      // The leaf (or group) of a value naming several options or linked rows, or one in a list; null for any other value.
+      function adaptListFilterLeaf(fieldDefinition, fieldName, op, value) {
+      	if (fieldDefinition == null || isEmptyFilterValue(value)) {
+      		return null;
+      	}
+      	var type = fieldDefinition.type;
+      	var ids;
+      	if (type == "single_select" && ["equal", "not_equal", "single_select_equal", "single_select_not_equal",
+      			"single_select_is_any_of", "single_select_is_none_of"].indexOf(op) != -1) {
+      		var singleOptions = selectOptionsOf(fieldDefinition);
+      		ids = filterValueIds(value, function (text) { return findSelectOptionId(singleOptions, text); });
+      		if (ids == null) {
+      			return null;
+      		}
+      		var none = op == "not_equal" || op == "single_select_not_equal" || op == "single_select_is_none_of";
+      		var setOp = op == "single_select_is_any_of" || op == "single_select_is_none_of";
+      		if (ids.length == 1 && !setOp) {
+      			return { leaf: { field: fieldName, type: none ? "single_select_not_equal" : "single_select_equal", value: ids[0] } };
+      		}
+      		return { leaf: { field: fieldName, type: none ? "single_select_is_none_of" : "single_select_is_any_of", value: ids.join(",") } };
+      	}
+      	if (type == "multiple_select" && MULTIPLE_SELECT_ID_FILTERS.indexOf(op) != -1) {
+      		var multipleOptions = selectOptionsOf(fieldDefinition);
+      		ids = filterValueIds(value, function (text) { return findSelectOptionId(multipleOptions, text); });
+      	}
+      	else if (type == "link_row" && (op == "link_row_has" || op == "link_row_has_not")) {
+      		ids = filterValueIds(value, findLinkRowId);
+      	}
+      	else {
+      		return null;
+      	}
+      	if (ids == null) {
+      		return null;
+      	}
+      	if (ids.length == 1) {
+      		return { leaf: { field: fieldName, type: op, value: ids[0] } };
+      	}
+      	return filterGroupOf(fieldName, op, ids, op == "multiple_select_has_not" || op == "link_row_has_not" ? "AND" : "OR");
+      }
+      
       function mapSingleSelectFilterValue(fieldDefinition, op, value) {
       	var usesOptionIds = fieldDefinition != null && (
       		(fieldDefinition.type == "single_select" && SINGLE_SELECT_ID_FILTERS.indexOf(op) != -1) ||
@@ -355,6 +521,11 @@ nativeExecution: true
       	}
       	var fieldDefinition = findFieldDefinition(fieldName);
       	var fieldKind = getFieldFilterKind(fieldDefinition);
+      	// several options or linked rows (#filter-several-values): any of them, or none of them
+      	var listLeaf = adaptListFilterLeaf(fieldDefinition, fieldName, op, value);
+      	if (listLeaf != null) {
+      		return listLeaf;
+      	}
       	if (fieldDefinition != null && fieldDefinition.type == "single_select" && (op == "equal" || op == "not_equal")
       			&& !isEmptyFilterValue(value)) {
       		// equal and not_equal are not filters of a single select for Baserow (ERROR_VIEW_FILTER_TYPE_UNSUPPORTED_FIELD,
@@ -886,6 +1057,8 @@ nativeExecution: true
     |multiple_select_has_not|	1|	field has not ''1''|
     |empty|		|field is empty|
     |not_empty|		|field is not empty|
+    
+    A value naming several options or linked rows (a list, or labels or ids separated by commas such as `Red, Blue`) keeps the rows having any of them with single_select_equal, multiple_select_has and link_row_has (row ids), and the rows having none of them with single_select_not_equal, multiple_select_has_not and link_row_has_not. A label holding a comma stays one option.
     '
 ↓describeStructure [variables.RequestableVariable-1994000000098]: 
 ↓raw_json [variables.RequestableVariable-1994000000099]: 

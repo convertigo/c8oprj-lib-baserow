@@ -1096,6 +1096,8 @@ Gets data from a given table
 |multiple_select_has_not|	1|	field has not '1'|
 |empty|		|field is empty|
 |not_empty|		|field is not empty|
+
+A value naming several options or linked rows (a list, or labels or ids separated by commas such as `Red, Blue`) keeps the rows having any of them with single_select_equal, multiple_select_has and link_row_has (row ids), and the rows having none of them with single_select_not_equal, multiple_select_has_not and link_row_has_not. A label holding a comma stays one option.
 </td>
 </tr>
 <tr>

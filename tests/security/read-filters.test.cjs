@@ -42,6 +42,10 @@ const aFields = [
   { id: 21, name: 'Open', type: 'formula', formula_type: 'button', array_formula_type: null },
   { id: 22, name: 'Team', type: 'multiple_collaborators' },
   { id: 23, name: 'Customer tags', type: 'lookup', formula_type: 'array', array_formula_type: 'multiple_select' },
+  // labels holding a comma, as a reference to a cell joins its options with ", "
+  { id: 24, name: 'Places', type: 'multiple_select', select_options: [
+    { id: 31, value: 'Paris, France' }, { id: 32, value: 'Lyon' }, { id: 33, value: 'Paris' }, { id: 34, value: 'France' },
+  ] },
 ];
 
 function buildFilters(expression) {
@@ -134,6 +138,111 @@ test('multiple select labels map to option ids for the has filters', () => {
     { field: 'Tags', type: 'multiple_select_has', value: '21' },
     { field: 'Tags', type: 'multiple_select_has_not', value: '22' },
   ]);
+});
+
+// #filter-several-values: a value naming several options (a reference to a multiple select cell gives "Red, Blue") in a
+// filter comparing one. Baserow got the text for an option id: the grid kept no row with has, every row with has not.
+const tagsHas = (...ids) => ids.map((value) => ({ field: 'Tags', type: 'multiple_select_has', value }));
+const tagsHasNot = (...ids) => ids.map((value) => ({ field: 'Tags', type: 'multiple_select_has_not', value }));
+
+test('multiple select has: several options keep the rows having any of them', () => {
+  const expected = { filter_type: 'AND', filters: [], groups: [{ filter_type: 'OR', filters: tagsHas('21', '22') }] };
+  // the text of a reference to a multiple select cell, labels or ids, with or without spaces
+  for (const value of ['Red, Blue', 'Red,Blue', ' Red ,  Blue ', '21, 22', 'Red, 22', 'Red, Blue, Red']) {
+    assert.deepEqual(grouped({ mode: 'AND', filters: [{ field: 'Tags', op: 'multiple_select_has', value }] }), expected, value);
+  }
+  // a list: labels, ids, or the options as a row gives them
+  for (const value of [['Red', 'Blue'], [21, 22], ['21', 'Blue'], [{ id: 21, value: 'Red', color: 'red' }, { id: 22, value: 'Blue', color: 'blue' }],
+    [{ value: 'Red' }, { value: 'Blue' }], ['Red', null, '', 'Blue']]) {
+    assert.deepEqual(grouped({ mode: 'AND', filters: [{ field: 'Tags', op: 'multiple_select_has', value }] }), expected, JSON.stringify(value));
+  }
+});
+
+test('multiple select has not: several options keep the rows having none of them', () => {
+  for (const value of ['Red, Blue', ['Red', 'Blue'], [{ id: 21, value: 'Red' }, { id: 22, value: 'Blue' }]]) {
+    assert.deepEqual(grouped({ mode: 'AND', filters: [{ field: 'Tags', op: 'multiple_select_has_not', value }] }),
+      { filter_type: 'AND', filters: [], groups: [{ filter_type: 'AND', filters: tagsHasNot('21', '22') }] }, JSON.stringify(value));
+  }
+});
+
+test('multiple select has: one option stays one filter, no option no filter, as before', () => {
+  // one option, as a text or a list of one
+  for (const value of ['Red', '21', ['Red'], [21], [{ id: 21, value: 'Red' }], { id: 21, value: 'Red' }, 'Red, ', ['Red', 'Red']]) {
+    assert.equal(flat({ field: 'Tags', op: 'multiple_select_has', value }), 'filter__field_6__multiple_select_has=21&', JSON.stringify(value));
+  }
+  assert.equal(flat({ field: 'Tags', op: 'multiple_select_has_not', value: ['Blue'] }), 'filter__field_6__multiple_select_has_not=22&');
+  // no option: the empty value Baserow leaves aside, as before
+  assert.equal(flat({ field: 'Tags', op: 'multiple_select_has', value: '' }), 'filter__field_6__multiple_select_has=&');
+  assert.equal(flat({ field: 'Tags', op: 'multiple_select_has', value: [] }), 'filter__field_6__multiple_select_has=&');
+  assert.equal(flat({ field: 'Tags', op: 'multiple_select_has', value: null }), 'filter__field_6__multiple_select_has=null&');
+});
+
+test('a value naming something else than options is sent as before', () => {
+  // a part that is no option: the whole text, as before
+  assert.equal(flat({ field: 'Tags', op: 'multiple_select_has', value: 'Red, Purple' }), 'filter__field_6__multiple_select_has=Red, Purple&');
+  assert.equal(flat({ field: 'Tags', op: 'multiple_select_has', value: 'Purple' }), 'filter__field_6__multiple_select_has=Purple&');
+  // the text filters compare the text, whatever it holds
+  assert.equal(flat({ field: 'Tags', op: 'contains', value: 'Red, Blue' }), 'filter__field_6__contains=Red, Blue&');
+  assert.equal(flat({ field: 'Name', op: 'equal', value: 'Red, Blue' }), 'filter__field_1__equal=Red, Blue&');
+  // a single select filter on a multiple select, and the reverse, are not mapped
+  assert.equal(flat({ field: 'Tags', op: 'single_select_equal', value: 'Red, Blue' }), 'filter__field_6__single_select_equal=Red, Blue&');
+  assert.equal(flat({ field: 'City', op: 'multiple_select_has', value: 'Paris, Lyon' }), 'filter__field_2__multiple_select_has=Paris, Lyon&');
+});
+
+test('a label holding a comma is one option, a text is cut only where every part is an option', () => {
+  const places = (value, op = 'multiple_select_has') => grouped({ mode: 'AND', filters: [{ field: 'Places', op, value }] });
+  const has = (...ids) => ({ filter_type: 'AND', filters: [], groups: [{ filter_type: 'OR', filters: ids.map((value) => ({ field: 'Places', type: 'multiple_select_has', value })) }] });
+  // the label as a whole first, as before
+  assert.equal(flat({ field: 'Places', op: 'multiple_select_has', value: 'Paris, France' }), 'filter__field_24__multiple_select_has=31&');
+  // then the fewest parts: "Paris, France" stays one option next to another one
+  assert.deepEqual(places('Paris, France, Lyon'), has('31', '32'));
+  assert.deepEqual(places('Lyon, Paris, France'), has('32', '31'));
+  // a list keeps its entries whole
+  assert.deepEqual(places(['Paris', 'France']), has('33', '34'));
+  assert.deepEqual(places(['Paris, France', 'Lyon']), has('31', '32'));
+});
+
+test('single select is: several options keep the rows having any of them, is not none of them', () => {
+  assert.equal(flat({ field: 'City', op: 'single_select_equal', value: 'Paris, Lyon' }), 'filter__field_2__single_select_is_any_of=12,13&');
+  assert.equal(flat({ field: 'City', op: 'single_select_not_equal', value: 'Paris, Lyon' }), 'filter__field_2__single_select_is_none_of=12,13&');
+  assert.equal(flat({ field: 'City', op: 'equal', value: ['Paris', 'Lyon'] }), 'filter__field_2__single_select_is_any_of=12,13&');
+  assert.equal(flat({ field: 'City', op: 'not_equal', value: [{ id: 12, value: 'Paris' }, { id: 13, value: 'Lyon' }] }), 'filter__field_2__single_select_is_none_of=12,13&');
+  assert.equal(flat({ field: 'City', op: 'single_select_is_any_of', value: ['Paris', 13] }), 'filter__field_2__single_select_is_any_of=12,13&');
+  assert.equal(flat({ field: 'City', op: 'single_select_is_none_of', value: [{ id: 14, value: '2024' }] }), 'filter__field_2__single_select_is_none_of=14&');
+  // one option stays a comparison with it, a list of one too
+  assert.equal(flat({ field: 'City', op: 'single_select_equal', value: ['Paris'] }), 'filter__field_2__single_select_equal=12&');
+  assert.equal(flat({ field: 'City', op: 'equal', value: { id: 13, value: 'Lyon' } }), 'filter__field_2__single_select_equal=13&');
+  // a part of no option: as before (a text of no option is no option, an any of keeps the text of the part)
+  assert.equal(flat({ field: 'City', op: 'equal', value: 'Paris, Annulé' }), 'filter__field_2__single_select_equal=-1&');
+  assert.equal(flat({ field: 'City', op: 'single_select_is_any_of', value: 'Paris,Annulé' }), 'filter__field_2__single_select_is_any_of=12,Annulé&');
+});
+
+test('link row has: several row ids keep the rows linked to any of them, has not to none of them', () => {
+  const rows = (op, mode, ...ids) => ({ filter_type: 'AND', filters: [], groups: [{ filter_type: mode, filters: ids.map((value) => ({ field: 'Customer', type: op, value })) }] });
+  for (const value of ['5, 7', [5, 7], ['5', '7'], [{ id: 5, value: 'Acme' }, { id: 7, value: 'Globex' }]]) {
+    assert.deepEqual(grouped({ mode: 'AND', filters: [{ field: 'Customer', op: 'link_row_has', value }] }), rows('link_row_has', 'OR', '5', '7'), JSON.stringify(value));
+    assert.deepEqual(grouped({ mode: 'AND', filters: [{ field: 'Customer', op: 'link_row_has_not', value }] }), rows('link_row_has_not', 'AND', '5', '7'), JSON.stringify(value));
+  }
+  assert.equal(flat({ field: 'Customer', op: 'link_row_has', value: [{ id: 5, value: 'Acme' }] }), 'filter__field_3__link_row_has=5&');
+  assert.equal(flat({ field: 'Customer', op: 'link_row_has', value: '5' }), 'filter__field_3__link_row_has=5&');
+  // the labels of linked rows are no row ids: sent as before
+  assert.equal(flat({ field: 'Customer', op: 'link_row_has', value: 'Acme, Globex' }), 'filter__field_3__link_row_has=Acme, Globex&');
+});
+
+test('several options next to other conditions: their group sits where the condition was', () => {
+  const built = grouped({ mode: 'OR', filters: [
+    { field: 'Name', op: 'contains', value: 'a' },
+    { field: 'Tags', op: 'multiple_select_has', value: 'Red, Blue' },
+    { mode: 'AND', filters: [{ field: 'Tags', op: 'multiple_select_has_not', value: 'Red, Blue' }, { field: 'City', op: 'equal', value: 'Paris' }] },
+  ] });
+  assert.deepEqual(built, {
+    filter_type: 'OR',
+    filters: [{ field: 'Name', type: 'contains', value: 'a' }],
+    groups: [
+      { filter_type: 'OR', filters: tagsHas('21', '22') },
+      { filter_type: 'AND', filters: [{ field: 'City', type: 'single_select_equal', value: '12' }], groups: [{ filter_type: 'AND', filters: tagsHasNot('21', '22') }] },
+    ],
+  });
 });
 
 test('an equal filter without value never throws and never matches everything', () => {
