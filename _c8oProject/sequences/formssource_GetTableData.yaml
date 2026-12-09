@@ -317,26 +317,51 @@ nativeExecution: true
     			var separatorIndex = currentAggregation.indexOf(":");
     			var aggregationType = separatorIndex == -1 ? currentAggregation.toLowerCase() : trimFieldName(currentAggregation.substring(0, separatorIndex)).toLowerCase();
     			var aggregationColumn = separatorIndex == -1 ? null : trimFieldName(currentAggregation.substring(separatorIndex + 1));
-    			var aggregationTypeInfo = Object.prototype.hasOwnProperty.call(aggregationTypes, aggregationType) ? aggregationTypes[aggregationType] : null;
+    			// (js/grouped_rows.js) last:<column> and first:<column> keep one row in each group, previous:<column> and
+    			// list:<column> (listN:<column>, N from 1 to 100, 12 by default) give values of the rows of the group in that order
+    			var rowAggregation = null;
+    			var listMatch = /^list(\d{1,3})$/.exec(aggregationType);
+    			if (aggregationType == "last" || aggregationType == "first") {
+    				rowAggregation = { row: "keep", desc: aggregationType == "last" };
+    			} else if (aggregationType == "previous") {
+    				rowAggregation = { row: "series" };
+    			} else if (aggregationType == "list" || listMatch != null) {
+    				var listLimit = listMatch != null ? parseInt(listMatch[1], 10) : 12;
+    				if (listLimit >= 1 && listLimit <= 100) {
+    					rowAggregation = { row: "series", limit: listLimit };
+    					aggregationType = "list";
+    				}
+    			}
+    			var aggregationTypeInfo = rowAggregation != null ? rowAggregation :
+    				(Object.prototype.hasOwnProperty.call(aggregationTypes, aggregationType) ? aggregationTypes[aggregationType] : null);
     			if (aggregationTypeInfo == null) {
     				continue;
     			}
     			if (aggregationType != "count" && (aggregationColumn == null || aggregationColumn == "")) {
     				continue;
     			}
-    			var aggregationSignature = aggregationType == "count" ? "count" : aggregationType + ":" + aggregationColumn;
+    			var aggregationSignature = aggregationType == "count" ? "count" : (rowAggregation != null && rowAggregation.row == "keep" ? "row:keep" : aggregationType + ":" + aggregationColumn);
     			if (aggregationMap[aggregationSignature] === true) {
     				continue;
     			}
-    			if (aggregationColumn != null) {
+    			if (aggregationColumn != null && !(rowAggregation != null && aggregationColumn == "id")) {
     				ensureIncludedField(aggregationColumn);
     			}
     			var aggregationSpec = {
     				type: aggregationType,
     				column: aggregationColumn,
-    				key: aggregationType == "count" ? "count" : aggregationType + "_" + aggregationColumn,
+    				key: aggregationType == "count" ? "count" : (rowAggregation != null && rowAggregation.row == "keep" ? null : aggregationType + "_" + aggregationColumn),
     				label: aggregationLabel
     			};
+    			if (rowAggregation != null) {
+    				aggregationSpec.row = rowAggregation.row;
+    				if (rowAggregation.desc != null) {
+    					aggregationSpec.desc = rowAggregation.desc;
+    				}
+    				if (rowAggregation.limit != null) {
+    					aggregationSpec.limit = rowAggregation.limit;
+    				}
+    			}
     			if (aggregationTypeInfo.plugin != null) {
     				aggregationSpec.plugin = aggregationTypeInfo.plugin;
     			}
@@ -361,6 +386,31 @@ nativeExecution: true
     groupByColumns = parseColumnNames(forms_tableGroupBy);
     distinctColumns = parseColumnNames(forms_tableDistinct);
     aggregationSpecs = parseAggregationSpecs(forms_tableAggregations);
+    // (js/grouped_rows.js) rowOrder: the order of the rows in each group of a grouped source, from last:/first:
+    // (keep: the group row is the first row in that order, with every column of the source) or, for previous:/list:
+    // alone, the order of creation (id), the newest first; size, the rows of a group kept to compute them. These
+    // aggregations need Group by: without it they are left out.
+    rowOrder = null;
+    if (aggregationSpecs != null) {
+    	var keepSpecs = aggregationSpecs.filter(function(spec) { return spec.row == "keep"; });
+    	var seriesSpecs = aggregationSpecs.filter(function(spec) { return spec.row == "series"; });
+    	aggregationSpecs = aggregationSpecs.filter(function(spec) { return groupByColumns != null ? spec.row != "keep" : spec.row == null; });
+    	if (groupByColumns != null && (keepSpecs.length > 0 || seriesSpecs.length > 0)) {
+    		rowOrder = keepSpecs.length > 0 ? { type: keepSpecs[0].type, column: keepSpecs[0].column, desc: keepSpecs[0].desc === true, keep: true } :
+    			{ type: "last", column: "id", desc: true, keep: false };
+    		rowOrder.size = 1;
+    		for (var iSeriesSpec = 0; iSeriesSpec < seriesSpecs.length; iSeriesSpec++) {
+    			rowOrder.size = Math.max(rowOrder.size, seriesSpecs[iSeriesSpec].type == "previous" ? 2 : seriesSpecs[iSeriesSpec].limit);
+    		}
+    	}
+    	if (groupByColumns != null && seriesSpecs.length > 0 && seriesSpecs.length == aggregationSpecs.length) {
+    		// previous: and list: alone: the count of the rows of each group comes too, as with no aggregation
+    		aggregationSpecs.unshift({ type: "count", column: null, key: "count", label: "" });
+    	}
+    	if (aggregationSpecs.length == 0) {
+    		aggregationSpecs = null;
+    	}
+    }
     if (groupByColumns != null) {
     	distinctColumns = null;
     	if (aggregationSpecs == null) {
@@ -377,6 +427,22 @@ nativeExecution: true
     	distinctColumns = null;
     }
     displayColumns = groupByColumns != null ? groupByColumns : jConfig.columns;
+    // the kept row of each group gives the columns of the source (all of them when it names none), the group columns first
+    if (rowOrder != null && rowOrder.keep) {
+    	if (jConfig.columns.length == 0) {
+    		displayColumns = null;
+    	} else {
+    		var keptColumns = [];
+    		var keptColumnsMap = {};
+    		for (var iKeptGroup = 0; iKeptGroup < groupByColumns.length; iKeptGroup++) {
+    			appendUniqueColumn(keptColumns, keptColumnsMap, groupByColumns[iKeptGroup]);
+    		}
+    		for (var iKeptColumn = 0; iKeptColumn < jConfig.columns.length; iKeptColumn++) {
+    			appendUniqueColumn(keptColumns, keptColumnsMap, jConfig.columns[iKeptColumn]);
+    		}
+    		displayColumns = keptColumns;
+    	}
+    }
     // a grouped source outputs its group columns and aggregates only: it reads just the columns it needs
     // (group by, aggregations, filters, sort), unless lib_baserow.grouped_columns_only=false
     if ("${lib_baserow.grouped_columns_only=true}" == "true" && groupByColumns != null && !isModelMode) {
@@ -390,10 +456,16 @@ nativeExecution: true
     			addIncludeField(aggregationSpecs[iAggregatedInclude].column);
     		}
     	}
+    	if (rowOrder != null && rowOrder.column != "id") {
+    		addIncludeField(rowOrder.column);
+    	}
+    	for (var iKeptInclude = 0; rowOrder != null && rowOrder.keep && iKeptInclude < jConfig.columns.length; iKeptInclude++) {
+    		addIncludeField(jConfig.columns[iKeptInclude]);
+    	}
     	for (var iFilteredInclude = 0; iFilteredInclude < filterColumns.length; iFilteredInclude++) {
     		addIncludeField(filterColumns[iFilteredInclude]);
     	}
-    	include_fields = buildIncludeFields();
+    	include_fields = rowOrder != null && rowOrder.keep && jConfig.columns.length == 0 ? null : buildIncludeFields();
     	ensureSortFieldsIncluded(order_by);
     }
     page = "1";
@@ -438,6 +510,33 @@ nativeExecution: true
     			}
     		}
     		displayColumns = groupedModelColumns;
+    	}
+    }
+    // (js/grouped_rows.js) groupedSorts: the sort of a grouped source, applied to its groups once they are computed (ComputeData),
+    // on any column of the result, computed ones included (Baserow cannot order its rows by them). A source that keeps a
+    // row in each group reads its rows in the order of its groups (the nearest rows first: a read stopped at
+    // max_search_results still keeps the right row of each group it read); the others leave the sorts on columns of the
+    // table to Baserow, as before.
+    include("js/grouped_rows.js");
+    groupedSorts = [];
+    if (groupByColumns != null && !isModelMode) {
+    	var resultKeys = { count: true };
+    	for (var iResultKey = 0; aggregationSpecs != null && iResultKey < aggregationSpecs.length; iResultKey++) {
+    		if (aggregationSpecs[iResultKey].key != null) {
+    			resultKeys[aggregationSpecs[iResultKey].key] = true;
+    		}
+    	}
+    	var sourceSorts = baserowGroupedRows.parseSorts(order_by);
+    	var sortsOnResults = sourceSorts.filter(function(sort) { return resultKeys[sort.name] === true; });
+    	if (rowOrder != null) {
+    		groupedSorts = sourceSorts;
+    		order_by = rowOrder.column == "id" ? null : JSON.stringify({ sorts: [{ name: rowOrder.column, order: rowOrder.desc ? "desc" : "asc" }] });
+    	} else if (sortsOnResults.length > 0) {
+    		groupedSorts = sourceSorts;
+    		var tableSorts = sourceSorts.filter(function(sort) { return resultKeys[sort.name] !== true; });
+    		order_by = tableSorts.length == 0 ? null : JSON.stringify({ sorts: tableSorts.map(function(sort) {
+    			return { name: sort.name, order: sort.desc ? "desc" : "asc" };
+    		}) });
     	}
     }
     // (js/row_filter.js) a filter or a sort on the row id or order, which Baserow cannot do: the read asks Baserow the rest,
@@ -584,12 +683,18 @@ nativeExecution: true
     var rowFilterActive = typeof rowFilter != "undefined" && rowFilter.active;
     pluginAggregate = pluginAllowed && !pluginKnownAbsent && pluginReadsSource && !rowFilterActive ?
     	buildPluginAggregateRequest(groupByColumns, aggregationSpecs, order_by, isModelMode, pluginRequirement != null) : null;
+    // (js/grouped_rows.js) the rows kept in each group (last:, first:, previous:, list:) are read without the plugin
+    var keepsGroupRows = typeof rowOrder != "undefined" && rowOrder != null;
+    if (keepsGroupRows) {
+    	pluginAggregate = null;
+    }
     pluginRequiredError = null;
     if (pluginRequirement != null && pluginAggregate == null) {
     	pluginRequiredError = pluginRequirement + ": " + (!pluginReadsSource ? "the plugin does not read the view of the source (view_id)" :
     		(rowFilterActive ? "the plugin cannot filter nor sort on the row id or order" :
+    		(keepsGroupRows ? "the rows kept in each group (last:, first:, previous:, list:) are read without the plugin" :
     		(!pluginAllowed ? "lib_baserow.c8o_aggregate is false or lib_baserow.raw_json is not true" :
-    		(pluginKnownAbsent ? "the plugin is not installed on this Baserow" : "the plugin cannot compute them")))) + ".";
+    		(pluginKnownAbsent ? "the plugin is not installed on this Baserow" : "the plugin cannot compute them"))))) + ".";
     }
     pluginGroups = null;
     aggregate_group_by = pluginAggregate != null ? pluginAggregate.group_by : "";
@@ -1290,7 +1395,14 @@ nativeExecution: true
 ↓NativeOrJs [steps.SimpleStep-1996000000084]: 
   comment: the cells and groups are built by native JSON steps (lib_baserow.native_steps), except a model, the groups of the plugin, an empty table and a table with a column named by an integer, left to ComputeData
   expression: |
-    'nativeSteps = "${lib_baserow.native_steps=true}" == "true" && !indexNamedColumns && !isModelMode && pluginGroups == null && pluginRequiredError == null && Array.isArray(results) && results.length > 0 && !streamRows;
+    'nativeSteps = "${lib_baserow.native_steps=true}" == "true" && !indexNamedColumns && !isModelMode && pluginGroups == null && pluginRequiredError == null && Array.isArray(results) && results.length > 0 && !streamRows &&
+    	(typeof rowOrder == "undefined" || rowOrder == null) && (typeof groupedSorts == "undefined" || groupedSorts.length == 0);
+    // a grouped or distinct source whose read stopped at max_search_results with rows left: its groups come from part of
+    // the rows. The answer says so (incomplete, rows_read), as for a filter on the row id, never a silently partial result.
+    groupedReadIncomplete = typeof groupByColumns != "undefined" && (groupByColumns != null || distinctColumns != null) && pluginGroups == null &&
+    	!isModelMode && !(typeof rowFilter != "undefined" && rowFilter.active) && !streamRows && typeof total_count != "undefined" &&
+    	total_count != null && Array.isArray(results) && Number(total_count) > results.length;
+    groupedRowsRead = Array.isArray(results) ? results.length : 0;
     '
 ↓IfJsCells [steps.IfStep-1996000000085]: 
   condition: '!nativeSteps && !streamRows'
@@ -1298,6 +1410,7 @@ nativeExecution: true
     expression: |
       'include("js/utils.js");
       include("js/getFilter.js");
+      include("js/grouped_rows.js");
       var data = [];
       var colDef = null;
       // the error of an aggregation only the c8oforms Baserow plugin computes, when the plugin could not answer
@@ -1305,6 +1418,7 @@ nativeExecution: true
       var distinctRows = {};
       var groupedRows = {};
       var groupedStates = {};
+      var groupedSeries = {};
       var structureByName = {};
       if ("structure" in this) {
       	if (!Array.isArray(structure)) {
@@ -1765,6 +1879,13 @@ nativeExecution: true
       	} else if (aggregationSpec.type == "distribution") {
       		aggregationCellType = "text";
       		displayValue = Array.isArray(aggregationValue) ? formatDistributionHtml(aggregationValue, aggregationSpec.field) : "";
+      	} else if (aggregationSpec.type == "list") {
+      		// (js/grouped_rows.js) the values of the rows of the group, the oldest first
+      		aggregationCellType = "array";
+      		displayValue = Array.isArray(aggregationValue) ? escapeDisplayHtml(aggregationValue.filter(function(listValue) { return listValue != null; }).join(", ")) : "";
+      	} else if (aggregationSpec.type == "previous") {
+      		aggregationCellType = aggregationSpec.cType != null ? aggregationSpec.cType : "text";
+      		displayValue = aggregationValue == null ? "" : (typeof aggregationValue == "object" ? escapeDisplayHtml(aggregationValue.value != null ? aggregationValue.value : "") : escapeDisplayHtml(aggregationValue));
       	}
       	var cell = {
       		displayName: aggregationSpec.key,
@@ -1780,6 +1901,10 @@ nativeExecution: true
       		aggregationType: aggregationSpec.type,
       		aggregationColumn: aggregationSpec.column
       	};
+      	if (aggregationSpec.type == "list") {
+      		cell.sortHide = true;
+      		cell.aggregationLimit = aggregationSpec.limit;
+      	}
       	if (aggregationSpec.label != null && aggregationSpec.label != "") {
       		cell.label = aggregationSpec.label;
       	}
@@ -1900,6 +2025,53 @@ nativeExecution: true
       	}
       	return null;
       };
+      // (js/grouped_rows.js) previous: the cell of its column in the second row of the group in its order (as the row shows
+      // it); list: the values of its column in the first rows of the group, the oldest first (numbers as numbers)
+      var buildSeriesCell = function(seriesSpec, entries, desc) {
+      	if (seriesSpec.type == "list") {
+      		var listValues = [];
+      		for (var iListEntry = 0; iListEntry < entries.length && iListEntry < seriesSpec.limit; iListEntry++) {
+      			var listValue = getAggregationSourceValue(entries[iListEntry].cells[seriesSpec.column]);
+      			if (listValue != null && seriesSpec.cType == "number") {
+      				listValue = getNumericValue(listValue);
+      			}
+      			listValues.push(listValue);
+      		}
+      		if (desc) {
+      			listValues.reverse();
+      		}
+      		return buildAggregateCell(seriesSpec, listValues);
+      	}
+      	var previousCell = entries.length > 1 ? entries[1].cells[seriesSpec.column] : null;
+      	var seriesCell = buildAggregateCell(seriesSpec, previousCell != null ? previousCell.value : null);
+      	if (previousCell != null && previousCell.displayValue != null) {
+      		seriesCell.displayValue = previousCell.displayValue;
+      	}
+      	return seriesCell;
+      };
+      // the kind of a column of a grouped result for the sort of its groups: number, date or text
+      var groupedSortKind = function(name) {
+      	var fieldKind = function(field) {
+      		var orderKind = baserowGroupedRows.orderKind(field);
+      		return orderKind == null ? "text" : orderKind;
+      	};
+      	if (name == "count") {
+      		return "number";
+      	}
+      	for (var iSortSpec = 0; aggregationSpecs != null && iSortSpec < aggregationSpecs.length; iSortSpec++) {
+      		var sortSpec = aggregationSpecs[iSortSpec];
+      		if (sortSpec.key == name) {
+      			if (sortSpec.type == "min" || sortSpec.type == "max" || sortSpec.type == "previous") {
+      				return fieldKind(sortSpec.field);
+      			}
+      			if (sortSpec.fieldKind == "date") {
+      				return "date";
+      			}
+      			return sortSpec.type == "list" || sortSpec.type == "distribution" ? "text" : "number";
+      		}
+      	}
+      	return fieldKind(structureByName[name]);
+      };
       if (aggregationError == null && aggregationSpecs != null && "structure" in this) {
       	if (!Array.isArray(structure)) {
       		structure = [structure];
@@ -1936,6 +2108,9 @@ nativeExecution: true
       		}
       		var currentAggregationType = currentAggregationInfo.filterType.type;
       		currentAggregationSpec.field = currentAggregationInfo.field;
+      		if (currentAggregationSpec.row == "series") {
+      			currentAggregationSpec.cType = currentAggregationInfo.filterType.type;
+      		}
       		if (currentAggregationSpec.pluginOnly === true) {
       			// the plugin refuses a column its aggregation does not apply to (Baserow field_is_compatible)
       			if (currentAggregationSpec.fieldKind != null && getAggregationFieldKind(currentAggregationInfo.field) != currentAggregationSpec.fieldKind) {
@@ -1951,6 +2126,20 @@ nativeExecution: true
       		if ((currentAggregationSpec.type == "sum" || currentAggregationSpec.type == "avg") && numericAggregationTypes[currentAggregationType] !== true) {
       			aggregationError = "The aggregation ''" + currentAggregationSpec.type + "'' is only supported on numeric columns. Column ''" + currentAggregationSpec.column + "'' is of type ''" + currentAggregationType + "''.";
       			break;
+      		}
+      	}
+      }
+      // (js/grouped_rows.js) the column of last: or first: orders the rows of a group: a date, a number, or id
+      if (aggregationError == null && typeof rowOrder != "undefined" && rowOrder != null) {
+      	if (rowOrder.column == "id" || !("structure" in this)) {
+      		rowOrder.kind = "number";
+      	} else {
+      		var rowOrderField = structureByName[rowOrder.column];
+      		rowOrder.kind = baserowGroupedRows.orderKind(rowOrderField);
+      		if (rowOrderField == null) {
+      			aggregationError = "The column ''" + rowOrder.column + "'' of " + rowOrder.type + ": was not found in the table structure.";
+      		} else if (rowOrder.kind == null) {
+      			aggregationError = "The rows of a group are ordered by a date, a number or id: the column ''" + rowOrder.column + "'' of " + rowOrder.type + ": is of type ''" + rowOrderField.type + "''.";
       		}
       	}
       }
@@ -2182,8 +2371,26 @@ nativeExecution: true
       			groupedStates[groupSignature] = {};
       			data.push(groupedRow);
       		}
+      		if (typeof rowOrder != "undefined" && rowOrder != null) {
+      			// (js/grouped_rows.js) the rows of the group in its order: the first one is the kept row, its cells the group row
+      			if (groupedSeries[groupSignature] == null) {
+      				groupedSeries[groupSignature] = baserowGroupedRows.series(rowOrder.size);
+      			}
+      			var rowOrderValue = rowOrder.column == "id" ? elem.id : elem[rowOrder.column];
+      			var rowEntry = { key: baserowGroupedRows.orderKey(rowOrderValue, rowOrder.kind), id: elem.id, cells: obj };
+      			if (baserowGroupedRows.offer(groupedSeries[groupSignature], rowEntry, rowOrder.desc) && rowOrder.keep) {
+      				for (var keptKey in jReorderedRow) {
+      					if (jReorderedRow.hasOwnProperty(keptKey)) {
+      						groupedRow[keptKey] = jReorderedRow[keptKey];
+      					}
+      				}
+      			}
+      		}
       		for (var iAggregationSpec = 0; iAggregationSpec < aggregationSpecs.length; iAggregationSpec++) {
       			var aggregationSpec = aggregationSpecs[iAggregationSpec];
+      			if (aggregationSpec.row == "series") {
+      				continue;
+      			}
       			var aggregationState = groupedStates[groupSignature][aggregationSpec.key];
       			if (aggregationState == null) {
       				aggregationState = {};
@@ -2207,6 +2414,22 @@ nativeExecution: true
       		distinctRows[distinctSignature] = true;
       	}
       	data.push(jReorderedRow);
+      	}
+      	// (js/grouped_rows.js) previous: and list: from the rows kept for each group, then the sort of the source on the groups
+      	if (typeof rowOrder != "undefined" && rowOrder != null) {
+      		for (var seriesSignature in groupedSeries) {
+      			if (!groupedSeries.hasOwnProperty(seriesSignature)) {
+      				continue;
+      			}
+      			for (var iSeriesCell = 0; aggregationSpecs != null && iSeriesCell < aggregationSpecs.length; iSeriesCell++) {
+      				if (aggregationSpecs[iSeriesCell].row == "series") {
+      					groupedRows[seriesSignature][aggregationSpecs[iSeriesCell].key] = buildSeriesCell(aggregationSpecs[iSeriesCell], groupedSeries[seriesSignature].entries, rowOrder.desc);
+      				}
+      			}
+      		}
+      	}
+      	if (groupByColumns != null && typeof groupedSorts != "undefined" && groupedSorts.length > 0) {
+      		data = baserowGroupedRows.sortRows(data, groupedSorts, groupedSortKind);
       	}
       	
       	if ("structure" in this && data.length === 0) {
@@ -2537,6 +2760,35 @@ nativeExecution: true
         - SmartType: 
           - ↑mode: JS
           - →→: rowFilterRead
+    key: 
+      - xmlizable: 
+        - ↑classname: com.twinsoft.convertigo.beans.steps.SmartType
+        - SmartType: 
+          - ↑mode: PLAIN
+          - →→: rows_read
+↓IfGroupedIncomplete [steps.IfStep-1996000000420]: 
+  comment: the groups (or distinct rows) of a source that read its rows without the c8oforms Baserow plugin come from the first max_search_results rows of Baserow only, rows were left (Baserow counted more): the answer says so (incomplete, rows_read)
+  condition: groupedReadIncomplete === true
+  ↓incomplete [steps.JsonToXmlStep-1996000000421]: 
+    jsonObject: 
+      - xmlizable: 
+        - ↑classname: com.twinsoft.convertigo.beans.steps.SmartType
+        - SmartType: 
+          - ↑mode: JS
+          - →→: 'true'
+    key: 
+      - xmlizable: 
+        - ↑classname: com.twinsoft.convertigo.beans.steps.SmartType
+        - SmartType: 
+          - ↑mode: PLAIN
+          - →→: incomplete
+  ↓rows_read [steps.JsonToXmlStep-1996000000422]: 
+    jsonObject: 
+      - xmlizable: 
+        - ↑classname: com.twinsoft.convertigo.beans.steps.SmartType
+        - SmartType: 
+          - ↑mode: JS
+          - →→: groupedRowsRead
     key: 
       - xmlizable: 
         - ↑classname: com.twinsoft.convertigo.beans.steps.SmartType
