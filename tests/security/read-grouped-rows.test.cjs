@@ -223,8 +223,7 @@ test('the read of a source that keeps a row is ordered by its column, the source
   assert.equal(plain.groupedSorts.length, 0, 'a sort on table columns only stays with Baserow, as before');
 });
 
-test('a source that keeps rows is computed by ComputeData, without the plugin, and says when its read stopped early', () => {
-  assert.match(parseConfig, /var keepsGroupRows = typeof rowOrder != "undefined" && rowOrder != null;\n\s*if \(keepsGroupRows\) \{\n\s*pluginAggregate = null;/);
+test('a source that keeps rows is computed by ComputeData and says when its read stopped early', () => {
   const nativeOrJs = stepProperty(yaml, 'NativeOrJs', 'expression');
   const decide = (extra) => {
     const scope = { indexNamedColumns: false, isModelMode: false, pluginGroups: null, pluginRequiredError: null, results: [{ id: 1 }, { id: 2 }],
@@ -246,4 +245,50 @@ test('a source that keeps rows is computed by ComputeData, without the plugin, a
   assert.match(flag, /condition: groupedReadIncomplete === true/);
   assert.ok(yaml.indexOf('↓IfGroupedIncomplete [') > yaml.indexOf('↓IfRowFilterIncomplete ['));
   assert.match(yaml.slice(yaml.indexOf('↓IfGroupedIncomplete ['), yaml.indexOf('↓SortSources [')), /→→: groupedRowsRead/);
+});
+
+// the c8oforms plugin (0.4.0): c8o_kept=last_row:<column> gives the kept row of each group as the rows endpoint writes
+// it, previous:/listN: the values of the column, the nearest row first
+const buildPluginAggregateRequest = new Function('return ' + parseConfig.slice(parseConfig.indexOf('var buildPluginAggregateRequest = function'),
+  parseConfig.indexOf('// (lib_baserow.c8o_aggregate, on unless false)')).replace(/^var buildPluginAggregateRequest = /, '').replace(/;\s*$/, ''))();
+
+test('the plugin is asked the kept row and the values of each group, the groups sorted by the library', () => {
+  const plan = planRows(['KPI'], 'last:Date,count,avg:Valeur,previous:Valeur,list6:Valeur');
+  const request = buildPluginAggregateRequest(['KPI'], plan.aggregationSpecs, null, false, false, plan.rowOrder);
+  assert.deepEqual(JSON.parse(request.aggregations), ['c8o_first=first:id', 'c8o_order=min:order', 'c8o_kept=last_row:Date',
+    'c8o_a1=avg:Valeur', 'c8o_a2=previous:Valeur', 'c8o_a3=list6:Valeur']);
+  assert.deepEqual(request.sorts, []);
+  const first = planRows(['KPI'], 'first:Date');
+  assert.match(JSON.parse(buildPluginAggregateRequest(['KPI'], first.aggregationSpecs || [{ type: 'count', key: 'count' }], null, false, false, first.rowOrder).aggregations).join(), /c8o_kept=first_row:Date/);
+  const series = planRows(['KPI'], 'previous:Valeur');
+  assert.doesNotMatch(JSON.parse(buildPluginAggregateRequest(['KPI'], series.aggregationSpecs, null, false, false, series.rowOrder).aggregations).join(), /c8o_kept/,
+    'previous: alone: the plugin orders by id too');
+  assert.match(parseConfig, /buildPluginAggregateRequest\(groupByColumns, aggregationSpecs, keepsGroupRows \? null : order_by, isModelMode, pluginRequirement != null,\n\s*keepsGroupRows \? rowOrder : null\)/);
+  // a plugin older than 0.4.0 refuses them: remembered for 5 minutes, the rows are read
+  const read = stepProperty(yaml, 'ParseRawFirstPage', 'expression');
+  assert.match(read, /rowsAbsent: \/Unknown aggregation \.\(last_row\|first_row\|previous\|list\[0-9\]\*\)\.\/\.test\(errorReason\)/);
+  assert.match(read, /pluginRowsAbsentKeep\.put\(pluginBaserowUrl, java\.lang\.Long\.valueOf\(java\.lang\.System\.currentTimeMillis\(\) \+ 300000\)\);/);
+  assert.match(parseConfig, /if \(keepsGroupRows && pluginRowsAbsentUntil != null && java\.lang\.System\.currentTimeMillis\(\) < Number\(pluginRowsAbsentUntil\)\) \{\n\tpluginKnownAbsent = true;/);
+});
+
+test('the groups of the plugin give the same rows as the rows read without it', () => {
+  const raw = 'last:Date,count,avg:Valeur,previous:Valeur,list:Valeur';
+  const plan = planRows(['KPI'], raw);
+  const ordered = (list) => list.slice().sort((a, b) => (a.Date == null) - (b.Date == null) || String(b.Date).localeCompare(String(a.Date)) || b.id - a.id);
+  const groups = [...new Set(rows.map((row) => row.KPI))].map((kpi) => {
+    const members = ordered(rows.filter((row) => row.KPI == kpi));
+    const values = members.map((row) => row.Valeur);
+    return { KPI: kpi, count: members.length, c8o_first: Math.min(...members.map((row) => row.id)), c8o_order: String(Math.min(...members.map((row) => row.id))),
+      c8o_kept: JSON.parse(JSON.stringify(members[0])), c8o_a1: values.reduce((sum, v) => sum + Number(v), 0) / values.length,
+      c8o_a2: members.length > 1 ? members[1].Valeur : null, c8o_a3: values.slice(0, 12) };
+  });
+  const viaPlugin = byKpi(compute(['KPI'], raw, { pluginAggregate: { sorts: [] }, pluginGroups: groups }).data);
+  const viaRows = byKpi(compute(['KPI'], raw).data);
+  for (const kpi of ['Tickets', 'Disponibilité']) {
+    for (const key of ['id', 'KPI', 'Date', 'Valeur', 'Statut', 'Commentaire', 'count', 'avg_Valeur', 'previous_Valeur', 'list_Valeur']) {
+      assert.deepEqual(value(viaPlugin[kpi][key]), value(viaRows[kpi][key]), `${kpi} ${key}`);
+    }
+    assert.equal(viaPlugin[kpi].previous_Valeur.displayValue, viaRows[kpi].previous_Valeur.displayValue);
+    assert.deepEqual(Object.keys(viaPlugin[kpi]), Object.keys(viaRows[kpi]));
+  }
 });

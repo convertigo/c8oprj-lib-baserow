@@ -597,7 +597,7 @@ nativeExecution: true
     // only (min and max of numbers and dates). Any refusal falls back on the reading of the rows (readPluginAggregate).
     // When the plugin is required (a summary of the whole table, an aggregation only the plugin computes), a sort on
     // other columns no longer orders the groups: they keep the order of their first rows in the table.
-    var buildPluginAggregateRequest = function(groupColumns, specs, sortExpression, modelMode, required) {
+    var buildPluginAggregateRequest = function(groupColumns, specs, sortExpression, modelMode, required, keptOrder) {
     	if (groupColumns == null || specs == null || modelMode) {
     		return null;
     	}
@@ -635,9 +635,18 @@ nativeExecution: true
     	// one row of a summary takes the smallest id and order, without the array of every id of the table
     	var pluginAggregations = groupColumns.length == 0 ? ["c8o_first=min:id", "c8o_order=min:order"] :
     		["c8o_first=first:id", "c8o_order=min:order"];
+    	// (js/grouped_rows.js) the kept row (c8o_kept, the whole row as the rows endpoint writes it) and previous: / list:
+    	// of each group in its order (c8oforms plugin 0.4.0 or later)
+    	if (keptOrder != null && keptOrder.keep) {
+    		pluginAggregations.push("c8o_kept=" + (keptOrder.desc ? "last_row" : "first_row") + ":" + keptOrder.column);
+    	}
     	for (var iPluginSpec = 0; iPluginSpec < specs.length; iPluginSpec++) {
     		var pluginSpec = specs[iPluginSpec];
     		if (pluginSpec.type == "count") {
+    			continue;
+    		}
+    		if (pluginSpec.row == "series") {
+    			pluginAggregations.push("c8o_a" + iPluginSpec + "=" + (pluginSpec.type == "list" ? "list" + pluginSpec.limit : "previous") + ":" + pluginSpec.column);
     			continue;
     		}
     		var pluginType = pluginSpec.plugin != null ? pluginSpec.plugin :
@@ -678,23 +687,27 @@ nativeExecution: true
     pluginRequirement = describePluginRequirement(groupByColumns, aggregationSpecs, isModelMode);
     var pluginAllowed = "${lib_baserow.c8o_aggregate=true}" != "false" && "${lib_baserow.raw_json=true}" == "true";
     var pluginKnownAbsent = pluginAbsentUntil != null && java.lang.System.currentTimeMillis() < Number(pluginAbsentUntil);
+    // (js/grouped_rows.js) the rows kept in each group (last:, first:, previous:, list:): the plugin computes them from its
+    // version 0.4.0; an older one (Unknown aggregation) is remembered for 5 minutes too, its sources read the rows. The
+    // groups are then ordered by the library (groupedSorts), not by the plugin.
+    var keepsGroupRows = typeof rowOrder != "undefined" && rowOrder != null;
+    var pluginRowsAbsentStore = context.project.get("c8o_aggregate_rows_absent");
+    var pluginRowsAbsentUntil = pluginRowsAbsentStore == null ? null : pluginRowsAbsentStore.get(pluginBaserowUrl);
+    if (keepsGroupRows && pluginRowsAbsentUntil != null && java.lang.System.currentTimeMillis() < Number(pluginRowsAbsentUntil)) {
+    	pluginKnownAbsent = true;
+    }
     // the plugin reads neither the views of a table nor the row id or order: such a source groups and aggregates the rows read through the lib
     var pluginReadsSource = view_id == null;
     var rowFilterActive = typeof rowFilter != "undefined" && rowFilter.active;
     pluginAggregate = pluginAllowed && !pluginKnownAbsent && pluginReadsSource && !rowFilterActive ?
-    	buildPluginAggregateRequest(groupByColumns, aggregationSpecs, order_by, isModelMode, pluginRequirement != null) : null;
-    // (js/grouped_rows.js) the rows kept in each group (last:, first:, previous:, list:) are read without the plugin
-    var keepsGroupRows = typeof rowOrder != "undefined" && rowOrder != null;
-    if (keepsGroupRows) {
-    	pluginAggregate = null;
-    }
+    	buildPluginAggregateRequest(groupByColumns, aggregationSpecs, keepsGroupRows ? null : order_by, isModelMode, pluginRequirement != null,
+    	keepsGroupRows ? rowOrder : null) : null;
     pluginRequiredError = null;
     if (pluginRequirement != null && pluginAggregate == null) {
     	pluginRequiredError = pluginRequirement + ": " + (!pluginReadsSource ? "the plugin does not read the view of the source (view_id)" :
     		(rowFilterActive ? "the plugin cannot filter nor sort on the row id or order" :
-    		(keepsGroupRows ? "the rows kept in each group (last:, first:, previous:, list:) are read without the plugin" :
     		(!pluginAllowed ? "lib_baserow.c8o_aggregate is false or lib_baserow.raw_json is not true" :
-    		(pluginKnownAbsent ? "the plugin is not installed on this Baserow" : "the plugin cannot compute them"))))) + ".";
+    		(pluginKnownAbsent ? "the plugin is not installed on this Baserow" : "the plugin cannot compute them")))) + ".";
     }
     pluginGroups = null;
     aggregate_group_by = pluginAggregate != null ? pluginAggregate.group_by : "";
@@ -957,8 +970,10 @@ nativeExecution: true
         		return { reason: "unexpected answer" };
         	}
         	if (answer.error != null) {
-        		return { reason: "" + answer.error + (answer.detail != null ? ": " + answer.detail : ""),
-        			absent: answer.error == "URL_NOT_FOUND" };
+        		var errorReason = "" + answer.error + (answer.detail != null ? ": " + answer.detail : "");
+        		// a plugin older than 0.4.0 does not know the rows kept in each group: its other aggregations still work
+        		return { reason: errorReason, absent: answer.error == "URL_NOT_FOUND",
+        			rowsAbsent: /Unknown aggregation .(last_row|first_row|previous|list[0-9]*)./.test(errorReason) };
         	}
         	if (!Array.isArray(answer.results)) {
         		return { reason: "no results" };
@@ -975,7 +990,7 @@ nativeExecution: true
         	// the plugin computes have no other value
         	for (var iPluginCheck = 0; iPluginCheck < specs.length; iPluginCheck++) {
         		var checkedSpec = specs[iPluginCheck];
-        		if (checkedSpec.type == "count" || checkedSpec.pluginOnly === true) {
+        		if (checkedSpec.type == "count" || checkedSpec.pluginOnly === true || checkedSpec.row == "series") {
         			continue;
         		}
         		var checkedField = fieldsByName[checkedSpec.column];
@@ -999,6 +1014,15 @@ nativeExecution: true
         		pluginGroups = pluginAnswer.groups;
         	} else {
         		// the table is read again, without the plugin, unless only the plugin computes the aggregations: an error
+        		if (pluginAnswer.rowsAbsent) {
+        			// a plugin without the rows kept in each group: not asked for them again for 5 minutes
+        			var pluginRowsAbsentKeep = context.project.get("c8o_aggregate_rows_absent");
+        			if (pluginRowsAbsentKeep == null) {
+        				pluginRowsAbsentKeep = new java.util.concurrent.ConcurrentHashMap();
+        				context.project.set("c8o_aggregate_rows_absent", pluginRowsAbsentKeep);
+        			}
+        			pluginRowsAbsentKeep.put(pluginBaserowUrl, java.lang.Long.valueOf(java.lang.System.currentTimeMillis() + 300000));
+        		}
         		if (pluginAnswer.absent) {
         			// no plugin on this Baserow: not asked again for 5 minutes
         			var pluginAbsentKeep = context.project.get("c8o_aggregate_absent");
@@ -2049,6 +2073,34 @@ nativeExecution: true
       	}
       	return seriesCell;
       };
+      // previous: and list: of the c8oforms plugin: the values of the cells as the rows endpoint writes them, the nearest row
+      // first, made cells as the rows read are
+      var buildPluginSeriesCell = function(seriesSpec, pluginValue) {
+      	var cellOfValue = function(rawValue) {
+      		if (rawValue == null) {
+      			return { value: null };
+      		}
+      		if (leanCells) {
+      			return { value: leanCellValue(rawValue, isLeanTypedField(seriesSpec.field)) };
+      		}
+      		var formattedValue = formatBaserowCell(rawValue, seriesSpec.field, false);
+      		return { value: formattedValue.value, displayValue: "" + base_html + formattedValue.innerHtml };
+      	};
+      	var pluginEntries = [];
+      	if (seriesSpec.type == "list") {
+      		var pluginValues = Array.isArray(pluginValue) ? pluginValue : [];
+      		for (var iPluginValue = 0; iPluginValue < pluginValues.length; iPluginValue++) {
+      			var listCells = {};
+      			listCells[seriesSpec.column] = cellOfValue(pluginValues[iPluginValue]);
+      			pluginEntries.push({ cells: listCells });
+      		}
+      	} else {
+      		var previousCells = {};
+      		previousCells[seriesSpec.column] = pluginValue == null ? null : cellOfValue(pluginValue);
+      		pluginEntries = [{ cells: {} }, { cells: previousCells }];
+      	}
+      	return buildSeriesCell(seriesSpec, pluginEntries, rowOrder != null && rowOrder.desc);
+      };
       // the kind of a column of a grouped result for the sort of its groups: number, date or text
       var groupedSortKind = function(name) {
       	var fieldKind = function(field) {
@@ -2193,6 +2245,15 @@ nativeExecution: true
       	});
       	return orderedGroups.map(function(group) {
       		var groupRow = { id: group.c8o_first, order: group.c8o_order };
+      		// (js/grouped_rows.js) the row kept in the group, as the rows endpoint writes it: its cells, its id and its order
+      		if (group.c8o_kept != null && typeof group.c8o_kept == "object") {
+      			groupRow = {};
+      			for (var keptField in group.c8o_kept) {
+      				if (Object.prototype.hasOwnProperty.call(group.c8o_kept, keptField)) {
+      					groupRow[keptField] = group.c8o_kept[keptField];
+      				}
+      			}
+      		}
       		for (var iGroupColumn = 0; iGroupColumn < groupColumns.length; iGroupColumn++) {
       			// a column the table does not have: no key, as the rows read without it (unknown_group_by=ignore)
       			if (Object.prototype.hasOwnProperty.call(group, groupColumns[iGroupColumn])) {
@@ -2371,7 +2432,7 @@ nativeExecution: true
       			groupedStates[groupSignature] = {};
       			data.push(groupedRow);
       		}
-      		if (typeof rowOrder != "undefined" && rowOrder != null) {
+      		if (typeof rowOrder != "undefined" && rowOrder != null && elem.__c8oAggregates == null) {
       			// (js/grouped_rows.js) the rows of the group in its order: the first one is the kept row, its cells the group row
       			if (groupedSeries[groupSignature] == null) {
       				groupedSeries[groupSignature] = baserowGroupedRows.series(rowOrder.size);
@@ -2389,6 +2450,10 @@ nativeExecution: true
       		for (var iAggregationSpec = 0; iAggregationSpec < aggregationSpecs.length; iAggregationSpec++) {
       			var aggregationSpec = aggregationSpecs[iAggregationSpec];
       			if (aggregationSpec.row == "series") {
+      				// previous: and list: of the plugin, the nearest row first, as the rows read give them (buildSeriesCell)
+      				if (elem.__c8oAggregates != null) {
+      					groupedRow[aggregationSpec.key] = buildPluginSeriesCell(aggregationSpec, elem.__c8oAggregates["c8o_a" + iAggregationSpec]);
+      				}
       				continue;
       			}
       			var aggregationState = groupedStates[groupSignature][aggregationSpec.key];
@@ -3074,19 +3139,19 @@ nativeExecution: true
   comment: |
     '{
         "en": {
-            "comment": "<b>Optional.</b><br/>The aggregations of the footer of a Baserow grid (Summarize), separated by commas: <code>count</code> or <code>type:Column</code>.<br/><b>With Group by:</b> one value per group. <b>Without Group by:</b> one row for the whole table.<br/><b>Types:</b><ul><li><code>count</code> (rows), <code>empty_count</code>, <code>not_empty_count</code>, <code>empty_percentage</code>, <code>not_empty_percentage</code>, <code>unique_count</code></li><li><code>checked_count</code>, <code>not_checked_count</code>, <code>checked_percentage</code>, <code>not_checked_percentage</code> for boolean columns</li><li><code>sum</code>, <code>avg</code>, <code>median</code>, <code>std_dev</code>, <code>variance</code> for numeric columns</li><li><code>min</code>, <code>max</code> for numeric or date columns, <code>earliest_date</code>, <code>latest_date</code> for date columns</li><li><code>distribution</code>: the 10 most frequent values with their count and share</li></ul><b>Examples:</b> <code>count</code>, <code>sum:Amount</code>, <code>empty_percentage:Email</code>, <code>latest_date:Created</code><br/><b>Label:</b> add <code>=Label</code> to name the value in chart legends and grid headers, for example <code>sum:Amount=Revenue</code> or <code>count=Deals</code>. Without a label, it reads <i>Sum · Amount</i> in the language of the user.<br/><b>Whole table:</b> the c8oforms plugin of Baserow computes them on all the rows. Without it, only <code>count</code>, <code>sum</code>, <code>avg</code>, <code>min</code> and <code>max</code> with Group by are computed, on the rows read; the others answer an error.<br/><b>If this field is empty, <code>count</code> is used by default with Group by.</b>",
+            "comment": "<b>Optional.</b><br/>The aggregations of the footer of a Baserow grid (Summarize), separated by commas: <code>count</code> or <code>type:Column</code>.<br/><b>With Group by:</b> one value per group. <b>Without Group by:</b> one row for the whole table.<br/><b>Types:</b><ul><li><code>count</code> (rows), <code>empty_count</code>, <code>not_empty_count</code>, <code>empty_percentage</code>, <code>not_empty_percentage</code>, <code>unique_count</code></li><li><code>checked_count</code>, <code>not_checked_count</code>, <code>checked_percentage</code>, <code>not_checked_percentage</code> for boolean columns</li><li><code>sum</code>, <code>avg</code>, <code>median</code>, <code>std_dev</code>, <code>variance</code> for numeric columns</li><li><code>min</code>, <code>max</code> for numeric or date columns, <code>earliest_date</code>, <code>latest_date</code> for date columns</li><li><code>distribution</code>: the 10 most frequent values with their count and share</li></ul><b>Examples:</b> <code>count</code>, <code>sum:Amount</code>, <code>empty_percentage:Email</code>, <code>latest_date:Created</code><br/><b>Label:</b> add <code>=Label</code> to name the value in chart legends and grid headers, for example <code>sum:Amount=Revenue</code> or <code>count=Deals</code>. Without a label, it reads <i>Sum · Amount</i> in the language of the user.<br/><b>Whole table:</b> the c8oforms plugin of Baserow computes them on all the rows. Without it, only <code>count</code>, <code>sum</code>, <code>avg</code>, <code>min</code> and <code>max</code> with Group by are computed, on the rows read; the others answer an error.<br/><b>If this field is empty, <code>count</code> is used by default with Group by.</b><br/><b>One row of each group:</b> <code>last:Column</code> keeps the row with the greatest value of a date or number column (or <code>id</code>, the order of creation), <code>first:Column</code> the smallest, with every column of the source and its own id. <code>previous:Column</code> is the value of the column in the row before it, <code>list:Column</code> (<code>listN:Column</code>, N from 1 to 100) its values in the 12 (N) nearest rows, the oldest first.",
             "displayName": "Aggregations"
         },
         "fr": {
-            "comment": "<b>Optionnel.</b><br/>Les agrégations du pied d''une grille Baserow (Résumer), séparées par des virgules : <code>count</code> ou <code>type:Colonne</code>.<br/><b>Avec Regrouper par :</b> une valeur par groupe. <b>Sans Regrouper par :</b> une ligne pour toute la table.<br/><b>Types :</b><ul><li><code>count</code> (lignes), <code>empty_count</code>, <code>not_empty_count</code>, <code>empty_percentage</code>, <code>not_empty_percentage</code>, <code>unique_count</code></li><li><code>checked_count</code>, <code>not_checked_count</code>, <code>checked_percentage</code>, <code>not_checked_percentage</code> pour les colonnes booléennes</li><li><code>sum</code>, <code>avg</code>, <code>median</code>, <code>std_dev</code>, <code>variance</code> pour les colonnes numériques</li><li><code>min</code>, <code>max</code> pour les colonnes numériques ou de date, <code>earliest_date</code>, <code>latest_date</code> pour les colonnes de date</li><li><code>distribution</code> : les 10 valeurs les plus fréquentes avec leur nombre et leur part</li></ul><b>Exemples :</b> <code>count</code>, <code>sum:Montant</code>, <code>empty_percentage:Email</code>, <code>latest_date:Créé le</code><br/><b>Libellé :</b> ajoutez <code>=Libellé</code> pour nommer la valeur dans les légendes des graphiques et les en-têtes des grilles, par exemple <code>sum:Montant=Chiffre d''affaires</code> ou <code>count=Affaires</code>. Sans libellé, elle s''affiche <i>Somme · Montant</i> dans la langue de l''utilisateur.<br/><b>Toute la table :</b> le plugin c8oforms de Baserow les calcule sur toutes les lignes. Sans lui, seuls <code>count</code>, <code>sum</code>, <code>avg</code>, <code>min</code> et <code>max</code> avec Regrouper par sont calculés, sur les lignes lues ; les autres répondent une erreur.<br/><b>Si ce champ est vide, <code>count</code> est utilisé par défaut avec Regrouper par.</b>",
+            "comment": "<b>Optionnel.</b><br/>Les agrégations du pied d''une grille Baserow (Résumer), séparées par des virgules : <code>count</code> ou <code>type:Colonne</code>.<br/><b>Avec Regrouper par :</b> une valeur par groupe. <b>Sans Regrouper par :</b> une ligne pour toute la table.<br/><b>Types :</b><ul><li><code>count</code> (lignes), <code>empty_count</code>, <code>not_empty_count</code>, <code>empty_percentage</code>, <code>not_empty_percentage</code>, <code>unique_count</code></li><li><code>checked_count</code>, <code>not_checked_count</code>, <code>checked_percentage</code>, <code>not_checked_percentage</code> pour les colonnes booléennes</li><li><code>sum</code>, <code>avg</code>, <code>median</code>, <code>std_dev</code>, <code>variance</code> pour les colonnes numériques</li><li><code>min</code>, <code>max</code> pour les colonnes numériques ou de date, <code>earliest_date</code>, <code>latest_date</code> pour les colonnes de date</li><li><code>distribution</code> : les 10 valeurs les plus fréquentes avec leur nombre et leur part</li></ul><b>Exemples :</b> <code>count</code>, <code>sum:Montant</code>, <code>empty_percentage:Email</code>, <code>latest_date:Créé le</code><br/><b>Libellé :</b> ajoutez <code>=Libellé</code> pour nommer la valeur dans les légendes des graphiques et les en-têtes des grilles, par exemple <code>sum:Montant=Chiffre d''affaires</code> ou <code>count=Affaires</code>. Sans libellé, elle s''affiche <i>Somme · Montant</i> dans la langue de l''utilisateur.<br/><b>Toute la table :</b> le plugin c8oforms de Baserow les calcule sur toutes les lignes. Sans lui, seuls <code>count</code>, <code>sum</code>, <code>avg</code>, <code>min</code> et <code>max</code> avec Regrouper par sont calculés, sur les lignes lues ; les autres répondent une erreur.<br/><b>Si ce champ est vide, <code>count</code> est utilisé par défaut avec Regrouper par.</b><br/><b>Une ligne de chaque groupe :</b> <code>last:Colonne</code> garde la ligne de plus grande valeur d''une colonne date ou nombre (ou <code>id</code>, l''ordre de création), <code>first:Colonne</code> la plus petite, avec toutes les colonnes de la source et son propre id. <code>previous:Colonne</code> est la valeur de la colonne dans la ligne d''avant, <code>list:Colonne</code> (<code>listN:Colonne</code>, N de 1 à 100) ses valeurs dans les 12 (N) lignes les plus proches, la plus ancienne d''abord.",
             "displayName": "Agrégations"
         },
         "es": {
-            "comment": "<b>Opcional.</b><br/>Las agregaciones del pie de una cuadrícula de Baserow (Resumir), separadas por comas: <code>count</code> o <code>tipo:Columna</code>.<br/><b>Con Agrupar por:</b> un valor por grupo. <b>Sin Agrupar por:</b> una fila para toda la tabla.<br/><b>Tipos:</b><ul><li><code>count</code> (filas), <code>empty_count</code>, <code>not_empty_count</code>, <code>empty_percentage</code>, <code>not_empty_percentage</code>, <code>unique_count</code></li><li><code>checked_count</code>, <code>not_checked_count</code>, <code>checked_percentage</code>, <code>not_checked_percentage</code> para las columnas booleanas</li><li><code>sum</code>, <code>avg</code>, <code>median</code>, <code>std_dev</code>, <code>variance</code> para las columnas numéricas</li><li><code>min</code>, <code>max</code> para las columnas numéricas o de fecha, <code>earliest_date</code>, <code>latest_date</code> para las columnas de fecha</li><li><code>distribution</code>: los 10 valores más frecuentes con su número y su parte</li></ul><b>Ejemplos:</b> <code>count</code>, <code>sum:Importe</code>, <code>empty_percentage:Email</code>, <code>latest_date:Creado</code><br/><b>Etiqueta:</b> añada <code>=Etiqueta</code> para nombrar el valor en las leyendas de los gráficos y los encabezados de las tablas, por ejemplo <code>sum:Importe=Ingresos</code> o <code>count=Negocios</code>. Sin etiqueta, se muestra <i>Suma · Importe</i> en el idioma del usuario.<br/><b>Toda la tabla:</b> el plugin c8oforms de Baserow las calcula sobre todas las filas. Sin él, solo <code>count</code>, <code>sum</code>, <code>avg</code>, <code>min</code> y <code>max</code> con Agrupar por se calculan, sobre las filas leídas; las demás responden un error.<br/><b>Si este campo está vacío, se utiliza <code>count</code> por defecto con Agrupar por.</b>",
+            "comment": "<b>Opcional.</b><br/>Las agregaciones del pie de una cuadrícula de Baserow (Resumir), separadas por comas: <code>count</code> o <code>tipo:Columna</code>.<br/><b>Con Agrupar por:</b> un valor por grupo. <b>Sin Agrupar por:</b> una fila para toda la tabla.<br/><b>Tipos:</b><ul><li><code>count</code> (filas), <code>empty_count</code>, <code>not_empty_count</code>, <code>empty_percentage</code>, <code>not_empty_percentage</code>, <code>unique_count</code></li><li><code>checked_count</code>, <code>not_checked_count</code>, <code>checked_percentage</code>, <code>not_checked_percentage</code> para las columnas booleanas</li><li><code>sum</code>, <code>avg</code>, <code>median</code>, <code>std_dev</code>, <code>variance</code> para las columnas numéricas</li><li><code>min</code>, <code>max</code> para las columnas numéricas o de fecha, <code>earliest_date</code>, <code>latest_date</code> para las columnas de fecha</li><li><code>distribution</code>: los 10 valores más frecuentes con su número y su parte</li></ul><b>Ejemplos:</b> <code>count</code>, <code>sum:Importe</code>, <code>empty_percentage:Email</code>, <code>latest_date:Creado</code><br/><b>Etiqueta:</b> añada <code>=Etiqueta</code> para nombrar el valor en las leyendas de los gráficos y los encabezados de las tablas, por ejemplo <code>sum:Importe=Ingresos</code> o <code>count=Negocios</code>. Sin etiqueta, se muestra <i>Suma · Importe</i> en el idioma del usuario.<br/><b>Toda la tabla:</b> el plugin c8oforms de Baserow las calcula sobre todas las filas. Sin él, solo <code>count</code>, <code>sum</code>, <code>avg</code>, <code>min</code> y <code>max</code> con Agrupar por se calculan, sobre las filas leídas; las demás responden un error.<br/><b>Si este campo está vacío, se utiliza <code>count</code> por defecto con Agrupar por.</b><br/><b>Una fila de cada grupo:</b> <code>last:Columna</code> conserva la fila con el mayor valor de una columna de fecha o número (o <code>id</code>, el orden de creación), <code>first:Columna</code> la menor, con todas las columnas de la fuente y su propio id. <code>previous:Columna</code> es el valor de la columna en la fila anterior, <code>list:Columna</code> (<code>listN:Columna</code>, N de 1 a 100) sus valores en las 12 (N) filas más cercanas, la más antigua primero.",
             "displayName": "Agregaciones"
         },
         "it": {
-            "comment": "<b>Opzionale.</b><br/>Le aggregazioni del piè di una griglia Baserow (Riepiloga), separate da virgole: <code>count</code> o <code>tipo:Colonna</code>.<br/><b>Con Raggruppa per:</b> un valore per gruppo. <b>Senza Raggruppa per:</b> una riga per tutta la tabella.<br/><b>Tipi:</b><ul><li><code>count</code> (righe), <code>empty_count</code>, <code>not_empty_count</code>, <code>empty_percentage</code>, <code>not_empty_percentage</code>, <code>unique_count</code></li><li><code>checked_count</code>, <code>not_checked_count</code>, <code>checked_percentage</code>, <code>not_checked_percentage</code> per le colonne booleane</li><li><code>sum</code>, <code>avg</code>, <code>median</code>, <code>std_dev</code>, <code>variance</code> per le colonne numeriche</li><li><code>min</code>, <code>max</code> per le colonne numeriche o di data, <code>earliest_date</code>, <code>latest_date</code> per le colonne di data</li><li><code>distribution</code>: i 10 valori più frequenti con il loro numero e la loro quota</li></ul><b>Esempi:</b> <code>count</code>, <code>sum:Importo</code>, <code>empty_percentage:Email</code>, <code>latest_date:Creato</code><br/><b>Etichetta:</b> aggiungi <code>=Etichetta</code> per dare un nome al valore nelle legende dei grafici e nelle intestazioni delle griglie, ad esempio <code>sum:Importo=Ricavi</code> o <code>count=Affari</code>. Senza etichetta, appare <i>Somma · Importo</i> nella lingua dell''utente.<br/><b>Tutta la tabella:</b> il plugin c8oforms di Baserow le calcola su tutte le righe. Senza di esso, solo <code>count</code>, <code>sum</code>, <code>avg</code>, <code>min</code> e <code>max</code> con Raggruppa per sono calcolate, sulle righe lette; le altre rispondono un errore.<br/><b>Se il campo è vuoto, viene usato <code>count</code> per impostazione predefinita con Raggruppa per.</b>",
+            "comment": "<b>Opzionale.</b><br/>Le aggregazioni del piè di una griglia Baserow (Riepiloga), separate da virgole: <code>count</code> o <code>tipo:Colonna</code>.<br/><b>Con Raggruppa per:</b> un valore per gruppo. <b>Senza Raggruppa per:</b> una riga per tutta la tabella.<br/><b>Tipi:</b><ul><li><code>count</code> (righe), <code>empty_count</code>, <code>not_empty_count</code>, <code>empty_percentage</code>, <code>not_empty_percentage</code>, <code>unique_count</code></li><li><code>checked_count</code>, <code>not_checked_count</code>, <code>checked_percentage</code>, <code>not_checked_percentage</code> per le colonne booleane</li><li><code>sum</code>, <code>avg</code>, <code>median</code>, <code>std_dev</code>, <code>variance</code> per le colonne numeriche</li><li><code>min</code>, <code>max</code> per le colonne numeriche o di data, <code>earliest_date</code>, <code>latest_date</code> per le colonne di data</li><li><code>distribution</code>: i 10 valori più frequenti con il loro numero e la loro quota</li></ul><b>Esempi:</b> <code>count</code>, <code>sum:Importo</code>, <code>empty_percentage:Email</code>, <code>latest_date:Creato</code><br/><b>Etichetta:</b> aggiungi <code>=Etichetta</code> per dare un nome al valore nelle legende dei grafici e nelle intestazioni delle griglie, ad esempio <code>sum:Importo=Ricavi</code> o <code>count=Affari</code>. Senza etichetta, appare <i>Somma · Importo</i> nella lingua dell''utente.<br/><b>Tutta la tabella:</b> il plugin c8oforms di Baserow le calcola su tutte le righe. Senza di esso, solo <code>count</code>, <code>sum</code>, <code>avg</code>, <code>min</code> e <code>max</code> con Raggruppa per sono calcolate, sulle righe lette; le altre rispondono un errore.<br/><b>Se il campo è vuoto, viene usato <code>count</code> per impostazione predefinita con Raggruppa per.</b><br/><b>Una riga di ogni gruppo:</b> <code>last:Colonna</code> conserva la riga con il valore più grande di una colonna data o numero (o <code>id</code>, l''ordine di creazione), <code>first:Colonna</code> il più piccolo, con tutte le colonne della sorgente e il suo id. <code>previous:Colonna</code> è il valore della colonna nella riga precedente, <code>list:Colonna</code> (<code>listN:Colonna</code>, N da 1 a 100) i suoi valori nelle 12 (N) righe più vicine, la più vecchia per prima.",
             "displayName": "Aggregazioni"
         }
     }

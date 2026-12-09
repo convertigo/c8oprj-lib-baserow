@@ -16,6 +16,16 @@ The grouped sources use the c8oforms Baserow plugin when it is installed on the 
 source, exact over the whole table); without it they read the rows, and the absence of the plugin is remembered for
 5 minutes per Baserow server.
 
+A grouped source may keep one row of each group: `last:<column>` in `forms_tableAggregations` keeps the row with the
+greatest value of a date or number column (or `id`, the order of creation; ties: the greatest id), `first:<column>` the
+smallest. The group row is then that row, with every column of the source, its own id and order. `previous:<column>`
+(key `previous_<column>`) is the value of the column in the row before it, `list:<column>` / `listN:<column>` (key
+`list_<column>`, N from 1 to 100, 12 by default) its values in the nearest rows, the oldest first. The c8oforms plugin
+computes them from its version 0.4.0 (`last_row`, `first_row`, `previous`, `list`), exact on the whole table; without
+it, the rows are read in the order of the groups, up to `max_search_results`. The groups follow the sort of the source
+on any column of the result, computed ones included. A grouped or distinct source whose read stopped at
+`max_search_results` with rows left answers `incomplete` and `rows_read`.
+
 A source may read the rows of its table through one of the views of that table: `view_id` in its `forms_config` (the
 id of a collaborative view that filters rows, as `formscommon_ViewsList` lists them). Baserow then applies the filters
 of the view on top of the filters of the source and of the request, and orders the rows by the sorts of the view when
