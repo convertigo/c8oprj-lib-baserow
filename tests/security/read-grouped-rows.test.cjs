@@ -292,3 +292,13 @@ test('the groups of the plugin give the same rows as the rows read without it', 
     assert.deepEqual(Object.keys(viaPlugin[kpi]), Object.keys(viaRows[kpi]));
   }
 });
+
+test('lean cells: previous: takes the options of its column, list: keeps its values', () => {
+  const scope = compute(['KPI'], 'last:Date,previous:Valeur,previous:Date,list:Valeur', { lean_cells: 'true' });
+  assert.equal(scope.aggregationError, null);
+  const tickets = byKpi(scope.data).Tickets;
+  assert.equal(value(tickets.previous_Valeur), '86');
+  assert.deepEqual(plain(scope.leanFields.previous_Valeur), plain(scope.leanFields.Valeur), 'the options of Valeur');
+  assert.ok(scope.leanFields.previous_Date != null, 'a date keeps its format');
+  assert.deepEqual(value(tickets.list_Valeur), [70, 91, 89, 86, 88]);
+});

@@ -2052,6 +2052,11 @@ nativeExecution: true
       // (js/grouped_rows.js) previous: the cell of its column in the second row of the group in its order (as the row shows
       // it); list: the values of its column in the first rows of the group, the oldest first (numbers as numbers)
       var buildSeriesCell = function(seriesSpec, entries, desc) {
+      	// lean_cells: previous: is shown in the format of its column (a number with its separators, a date in its format,
+      	// a select with its color), the viewer building its HTML from these options
+      	if (leanCells && seriesSpec.type == "previous" && seriesSpec.field != null && leanFields[seriesSpec.key] === undefined) {
+      		leanFields[seriesSpec.key] = leanFieldOptions(seriesSpec.field);
+      	}
       	if (seriesSpec.type == "list") {
       		var listValues = [];
       		for (var iListEntry = 0; iListEntry < entries.length && iListEntry < seriesSpec.limit; iListEntry++) {
