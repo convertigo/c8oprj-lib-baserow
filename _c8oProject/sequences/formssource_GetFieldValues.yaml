@@ -1,6 +1,7 @@
 accessibility: Hidden
 comment: |
   '{
+      "wideLogo": true,
       "en": {
           "displayName": "Load dropdown values",
           "comment": "Retrieve all possible values from a dropdown list."

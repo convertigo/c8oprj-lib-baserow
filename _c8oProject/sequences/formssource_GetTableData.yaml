@@ -1,6 +1,7 @@
 accessibility: Hidden
 comment: |
   '{
+      "wideLogo": true,
       "en": {
           "displayName": "Get data",
           "comment": "Get data from the no-code database table for a data grid. Each column of the table will be displayed as the same column in the data grid"
