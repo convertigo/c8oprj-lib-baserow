@@ -1,6 +1,7 @@
 accessibility: Hidden
 comment: |
   '{
+      "wideLogo": true,
       "en": {
           "displayName": "Add or update a row in the no-code database (by matching the form responses)",
           "comment": "Add or update a row in a table. If a column in the table has the same name as the technical ID of a form field, the data will be inserted into that column. If the ''Columns creation'' option is enabled, a column will be created when the technical ID of a form field does not match any column in the form. Form fields can be of any type, but typically, selection lists are mapped to linked columns."

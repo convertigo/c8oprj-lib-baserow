@@ -1,6 +1,7 @@
 accessibility: Hidden
 comment: |
   '{
+      "wideLogo": true,
       "en": {
           "displayName": "Delete row to the no-code database",
           "comment": "Deletes a data row from a table"

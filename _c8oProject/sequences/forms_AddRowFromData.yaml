@@ -1,6 +1,7 @@
 accessibility: Hidden
 comment: |
   '{
+      "wideLogo": true,
       "en": {
           "displayName": "Add or update a row in the no-code database",
           "comment": "Add or update a row in a table. Add columns to fill by pressing the + button, and entering a column name and a value for the column. This operation can be repeated as many times as necessary. If ''Create Columns'' option is enabled, a column will be created when the provided column name does not match any column in the table"
