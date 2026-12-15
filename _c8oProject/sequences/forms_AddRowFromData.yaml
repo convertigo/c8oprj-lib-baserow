@@ -285,19 +285,57 @@ comment: |
     	}
     	return links;
     }
-    // A number answer: "" is an empty cell (Baserow refuses ""), a decimal comma is a decimal point ("3,5" is 3.5).
-    function numberAnswer(value) {
+    // #number-decimals (2.4 tester feedback B1): a number with more decimal places than its column (a GPS position, 15 places,
+    // in a column of 6) is rounded to the places of the column, half away from zero, on its decimal text (no binary error):
+    // Baserow refused it (ERROR_REQUEST_BODY_VALIDATION, no more than 6 decimal places) and the row was not written.
+    function roundToDecimalPlaces(text, fieldDef) {
+    	var places = fieldDef != null ? parseInt(fieldDef.number_decimal_places, 10) : NaN;
+    	if (isNaN(places) || places < 0) {
+    		return text;
+    	}
+    	var plain = "" + text;
+    	if (/e/i.test(plain) && isFinite(Number(plain)) && Math.abs(Number(plain)) < 1e21) {
+    		plain = Number(plain).toFixed(20);
+    	}
+    	var match = /^([+-]?)(\d*)\.(\d+)$/.exec(plain);
+    	if (match == null || match[3].length <= places) {
+    		return text;
+    	}
+    	var digits = (match[2] == "" ? "0" : match[2]) + match[3].substring(0, places);
+    	if (match[3].charAt(places) >= "5") {
+    		var chars = digits.split("");
+    		var d = chars.length - 1;
+    		while (d >= 0 && chars[d] == "9") {
+    			chars[d] = "0";
+    			d--;
+    		}
+    		if (d < 0) {
+    			chars.unshift("1");
+    		}
+    		else {
+    			chars[d] = "" + (Number(chars[d]) + 1);
+    		}
+    		digits = chars.join("");
+    	}
+    	var integer = digits.substring(0, digits.length - places).replace(/^0+(?=\d)/, "");
+    	var rounded = match[1] + (integer == "" ? "0" : integer) + (places > 0 ? "." + digits.substring(digits.length - places) : "");
+    	return /^[+-]0(\.0*)?$/.test(rounded) ? rounded.substring(1) : (rounded.charAt(0) == "+" ? rounded.substring(1) : rounded);
+    }
+    // A number answer: "" is an empty cell (Baserow refuses ""), a decimal comma is a decimal point ("3,5" is 3.5), rounded to
+    // the decimal places of its column.
+    function numberAnswer(value, fieldDef) {
     	var text = answerText(value);
     	if (text == "") {
     		return null;
     	}
     	if (typeof value == "number") {
-    		return value;
+    		var roundedNumber = roundToDecimalPlaces("" + value, fieldDef);
+    		return roundedNumber === "" + value ? value : roundedNumber;
     	}
     	if (typeof value == "object") {
     		return JSON.stringify(value);
     	}
-    	return /^[+-]?\d*,\d+$/.test(text) ? text.replace(",", ".") : text;
+    	return roundToDecimalPlaces(/^[+-]?\d*,\d+$/.test(text) ? text.replace(",", ".") : text, fieldDef);
     }
     // A date answer: "" is an empty cell (Baserow refuses ""). A date column without time keeps the YYYY-MM-DD part of the
     // answer as written: the viewer sends the local date, a conversion to UTC could shift the day.
@@ -354,7 +392,7 @@ comment: |
     			break;
     		case ''number'':
     			// an unanswered number leaves the cell empty: Baserow refuses "" (0 is a real answer)
-    			data[key] = numberAnswer(jDoc[key]);
+    			data[key] = numberAnswer(jDoc[key], obj);
     			break;
     		case ''date'':
     			// an unanswered date leaves the cell empty: Baserow refuses ""
@@ -1056,19 +1094,57 @@ comment: |
       	}
       	return links;
       }
-      // A number answer: "" is an empty cell (Baserow refuses ""), a decimal comma is a decimal point ("3,5" is 3.5).
-      function numberAnswer(value) {
+      // #number-decimals (2.4 tester feedback B1): a number with more decimal places than its column (a GPS position, 15 places,
+      // in a column of 6) is rounded to the places of the column, half away from zero, on its decimal text (no binary error):
+      // Baserow refused it (ERROR_REQUEST_BODY_VALIDATION, no more than 6 decimal places) and the row was not written.
+      function roundToDecimalPlaces(text, fieldDef) {
+      	var places = fieldDef != null ? parseInt(fieldDef.number_decimal_places, 10) : NaN;
+      	if (isNaN(places) || places < 0) {
+      		return text;
+      	}
+      	var plain = "" + text;
+      	if (/e/i.test(plain) && isFinite(Number(plain)) && Math.abs(Number(plain)) < 1e21) {
+      		plain = Number(plain).toFixed(20);
+      	}
+      	var match = /^([+-]?)(\d*)\.(\d+)$/.exec(plain);
+      	if (match == null || match[3].length <= places) {
+      		return text;
+      	}
+      	var digits = (match[2] == "" ? "0" : match[2]) + match[3].substring(0, places);
+      	if (match[3].charAt(places) >= "5") {
+      		var chars = digits.split("");
+      		var d = chars.length - 1;
+      		while (d >= 0 && chars[d] == "9") {
+      			chars[d] = "0";
+      			d--;
+      		}
+      		if (d < 0) {
+      			chars.unshift("1");
+      		}
+      		else {
+      			chars[d] = "" + (Number(chars[d]) + 1);
+      		}
+      		digits = chars.join("");
+      	}
+      	var integer = digits.substring(0, digits.length - places).replace(/^0+(?=\d)/, "");
+      	var rounded = match[1] + (integer == "" ? "0" : integer) + (places > 0 ? "." + digits.substring(digits.length - places) : "");
+      	return /^[+-]0(\.0*)?$/.test(rounded) ? rounded.substring(1) : (rounded.charAt(0) == "+" ? rounded.substring(1) : rounded);
+      }
+      // A number answer: "" is an empty cell (Baserow refuses ""), a decimal comma is a decimal point ("3,5" is 3.5), rounded to
+      // the decimal places of its column.
+      function numberAnswer(value, fieldDef) {
       	var text = answerText(value);
       	if (text == "") {
       		return null;
       	}
       	if (typeof value == "number") {
-      		return value;
+      		var roundedNumber = roundToDecimalPlaces("" + value, fieldDef);
+      		return roundedNumber === "" + value ? value : roundedNumber;
       	}
       	if (typeof value == "object") {
       		return JSON.stringify(value);
       	}
-      	return /^[+-]?\d*,\d+$/.test(text) ? text.replace(",", ".") : text;
+      	return roundToDecimalPlaces(/^[+-]?\d*,\d+$/.test(text) ? text.replace(",", ".") : text, fieldDef);
       }
       // A date answer: "" is an empty cell (Baserow refuses ""). A date column without time keeps the YYYY-MM-DD part of the
       // answer as written: the viewer sends the local date, a conversion to UTC could shift the day.
@@ -1126,7 +1202,7 @@ comment: |
       			break;
       		case ''number'':
       			// an unanswered number leaves the cell empty: Baserow refuses "" (0 is a real answer)
-      			data[key] = numberAnswer(jDoc[key]);
+      			data[key] = numberAnswer(jDoc[key], obj);
       			break;
       		case ''date'':
       			// an unanswered date leaves the cell empty: Baserow refuses ""
@@ -1715,6 +1791,64 @@ comment: |
               - ↑value: 1743074271292
             - java.lang.String: 
               - ↑value: ./document/error
+      ↓ValidationFields [steps.SourceStep-2026121500031]: 
+        comment: (#number-decimals) the columns Baserow refused, its detail by column, to name them in the error
+        sourceDefinition: 
+          - xmlizable: 
+            - ↑classname: com.twinsoft.convertigo.beans.common.XMLVector
+            - com.twinsoft.convertigo.beans.common.XMLVector: 
+              - java.lang.String: 
+                - ↑value: 1743074271292
+              - java.lang.String: 
+                - ↑value: ./document/detail/*
+        variableName: validationFields
+      ↓ValidationMessage [steps.SimpleStep-2026121500032]: 
+        expression: |
+          '// (#number-decimals) the columns Baserow refused and why, from its detail by column (each column an element named after
+          // it, its original name in originalKeyName when it is no XML name; each refusal an error element):
+          // "Latitude: Ensure that there are no more than 6 decimal places." (the bare code ERROR_REQUEST_BODY_VALIDATION was shown)
+          validationMessage = "";
+          var validationParts = [];
+          for (var vf = 0; validationFields != null && vf < validationFields.getLength(); vf++) {
+          	var validationField = validationFields.item(vf);
+          	if (validationField == null || validationField.getNodeType() != 1) {
+          		continue;
+          	}
+          	var validationName = "" + (validationField.hasAttribute("originalKeyName") ? validationField.getAttribute("originalKeyName") : validationField.getNodeName());
+          	var validationTexts = [];
+          	var validationErrors = validationField.getElementsByTagName("error");
+          	for (var ve = 0; ve < validationErrors.getLength(); ve++) {
+          		var validationText = ("" + validationErrors.item(ve).getTextContent()).trim();
+          		if (validationText != "" && validationTexts.indexOf(validationText) == -1) {
+          			validationTexts.push(validationText);
+          		}
+          	}
+          	if (validationTexts.length > 0) {
+          		validationParts.push((validationName == "non_field_errors" ? "" : validationName + ": ") + validationTexts.join(" "));
+          	}
+          }
+          validationMessage = validationParts.join("; ");'
+      ↓IfValidationMessage [steps.IfStep-2026121500033]: 
+        comment: (#number-decimals) a refusal of the values of the row names its columns and why; any other error as before
+        condition: validationMessage != ""
+        ↓Error_structure [steps.XMLErrorStep-2026121500034]: 
+          details: 
+            - xmlizable: 
+              - ↑classname: com.twinsoft.convertigo.beans.steps.SmartType
+              - SmartType: 
+                - ↑mode: SOURCE
+                - com.twinsoft.convertigo.beans.common.XMLVector: 
+                  - java.lang.String: 
+                    - ↑value: 1743074271292
+                  - java.lang.String: 
+                    - ↑value: ./document/error[not(*)]/text() | ./document/error/message/text()
+          message: 
+            - xmlizable: 
+              - ↑classname: com.twinsoft.convertigo.beans.steps.SmartType
+              - SmartType: 
+                - ↑mode: JS
+                - →→: validationMessage
+        ↓Return [steps.ReturnStep-2026121500035]: 
       ↓Error_structure [steps.XMLErrorStep-1743074271307]: 
         details: 
           - xmlizable: 
@@ -1772,6 +1906,64 @@ comment: |
               - ↑value: 1743074271316
             - java.lang.String: 
               - ↑value: ./document/error
+      ↓ValidationFields [steps.SourceStep-2026121500041]: 
+        comment: (#number-decimals) the columns Baserow refused, its detail by column, to name them in the error
+        sourceDefinition: 
+          - xmlizable: 
+            - ↑classname: com.twinsoft.convertigo.beans.common.XMLVector
+            - com.twinsoft.convertigo.beans.common.XMLVector: 
+              - java.lang.String: 
+                - ↑value: 1743074271316
+              - java.lang.String: 
+                - ↑value: ./document/detail/*
+        variableName: validationFields
+      ↓ValidationMessage [steps.SimpleStep-2026121500042]: 
+        expression: |
+          '// (#number-decimals) the columns Baserow refused and why, from its detail by column (each column an element named after
+          // it, its original name in originalKeyName when it is no XML name; each refusal an error element):
+          // "Latitude: Ensure that there are no more than 6 decimal places." (the bare code ERROR_REQUEST_BODY_VALIDATION was shown)
+          validationMessage = "";
+          var validationParts = [];
+          for (var vf = 0; validationFields != null && vf < validationFields.getLength(); vf++) {
+          	var validationField = validationFields.item(vf);
+          	if (validationField == null || validationField.getNodeType() != 1) {
+          		continue;
+          	}
+          	var validationName = "" + (validationField.hasAttribute("originalKeyName") ? validationField.getAttribute("originalKeyName") : validationField.getNodeName());
+          	var validationTexts = [];
+          	var validationErrors = validationField.getElementsByTagName("error");
+          	for (var ve = 0; ve < validationErrors.getLength(); ve++) {
+          		var validationText = ("" + validationErrors.item(ve).getTextContent()).trim();
+          		if (validationText != "" && validationTexts.indexOf(validationText) == -1) {
+          			validationTexts.push(validationText);
+          		}
+          	}
+          	if (validationTexts.length > 0) {
+          		validationParts.push((validationName == "non_field_errors" ? "" : validationName + ": ") + validationTexts.join(" "));
+          	}
+          }
+          validationMessage = validationParts.join("; ");'
+      ↓IfValidationMessage [steps.IfStep-2026121500043]: 
+        comment: (#number-decimals) a refusal of the values of the row names its columns and why; any other error as before
+        condition: validationMessage != ""
+        ↓Error_structure [steps.XMLErrorStep-2026121500044]: 
+          details: 
+            - xmlizable: 
+              - ↑classname: com.twinsoft.convertigo.beans.steps.SmartType
+              - SmartType: 
+                - ↑mode: SOURCE
+                - com.twinsoft.convertigo.beans.common.XMLVector: 
+                  - java.lang.String: 
+                    - ↑value: 1743074271316
+                  - java.lang.String: 
+                    - ↑value: ./document/error[not(*)]/text() | ./document/error/message/text()
+          message: 
+            - xmlizable: 
+              - ↑classname: com.twinsoft.convertigo.beans.steps.SmartType
+              - SmartType: 
+                - ↑mode: JS
+                - →→: validationMessage
+        ↓Return [steps.ReturnStep-2026121500045]: 
       ↓Error_structure [steps.XMLErrorStep-1743074271331]: 
         details: 
           - xmlizable: 

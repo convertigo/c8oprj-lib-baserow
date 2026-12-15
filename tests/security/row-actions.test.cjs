@@ -114,10 +114,18 @@ test('the error check of each row call reads that call and carries the Baserow d
     assert.deepEqual(calls.map((call) => call[2]).sort(), ['Create', 'Update'], `${name}: row calls`);
     for (const call of calls) {
       const after = sequence.slice(call.index + call[0].length);
-      const check = after.slice(after.indexOf('↓IfExist [steps.IfExistStep-'), after.indexOf('[steps.ReturnStep-'));
+      // #number-decimals: the check names the columns Baserow refused (ValidationFields, IfValidationMessage), then answers
+      // the error as before; every source of the check reads this call
+      const start = after.indexOf('↓IfExist [steps.IfExistStep-');
+      const detail = after.indexOf('- ↑value: ./document/detail\n', start);
+      const check = after.slice(start, after.indexOf('[steps.ReturnStep-', detail));
       const sources = [...check.matchAll(/- ↑value: (\d{10,})\n/g)].map((source) => source[1]);
-      assert.deepEqual(sources, [call[1], call[1], call[1]], `${name}: error check of ${call[2]}Row`);
-      assert.match(check, / {8}details: \n(?: {10,}.*\n)+? {18}- ↑value: \.\/document\/detail\n {8}message: /, `${name}: detail of ${call[2]}Row`);
+      assert.deepEqual(sources, [call[1], call[1], call[1], call[1], call[1]], `${name}: error check of ${call[2]}Row`);
+      // the former error: the detail of Baserow in details, then its message
+      const former = check.slice(check.lastIndexOf('↓Error_structure [steps.XMLErrorStep-'));
+      const details = former.indexOf('details: \n');
+      assert.ok(details != -1 && former.indexOf('- ↑value: ./document/detail\n', details) > details && former.indexOf('message: ', details) > former.indexOf('- ↑value: ./document/detail\n', details),
+        `${name}: detail of ${call[2]}Row`);
     }
   }
 });
