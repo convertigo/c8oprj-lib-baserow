@@ -98,6 +98,11 @@ nativeExecution: true
     // link_display {"<link column>": "<column of the linked table>"}: the label of its links (ResolveLinkDisplay, js/link_display.js)
     hasLinkDisplay = jConfig.link_display != null && typeof jConfig.link_display == "object" && !Array.isArray(jConfig.link_display) &&
     	Object.keys(jConfig.link_display).length > 0;
+    // (#link-columns) link_columns [{link, column}]: columns of the linked table shown as columns "<link> › <column>" of the
+    // list (ResolveLinkColumns, js/link_columns.js). Such a name is never sent to Baserow: its link column is read instead.
+    include("js/link_columns.js");
+    linkColumnNames = baserowLinkColumns.names(jConfig.link_columns);
+    hasLinkColumns = Object.keys(linkColumnNames).length > 0;
     var describeStructure = true;
     var hasConfiguredColumns = jConfig.columns != null;
     var isModelMode = model == "true" || model === true || model == "all_columns";
@@ -122,6 +127,9 @@ nativeExecution: true
     var includeFieldsMap = {};
     var addIncludeField = function(currentField) {
     	currentField = trimFieldName(currentField);
+    	if (Object.prototype.hasOwnProperty.call(linkColumnNames, currentField)) {
+    		currentField = trimFieldName(linkColumnNames[currentField]);
+    	}
     	if (currentField != "" && includeFieldsMap[currentField] !== true) {
     		includeFieldNames.push(currentField);
     		includeFieldsMap[currentField] = true;
@@ -1155,7 +1163,7 @@ nativeExecution: true
     	}
     })();
     // (link_display) every page read here: the labels of the links are read for the rows before their cells are built
-    streamRows = streamEligible && !hasLinkDisplay && !indexNamedColumns && pluginGroups == null && Array.isArray(results) && results.length > 0;
+    streamRows = streamEligible && !hasLinkDisplay && !hasLinkColumns && !indexNamedColumns && pluginGroups == null && Array.isArray(results) && results.length > 0;
     streamError = null;
     streamAuthorization = null;
     '
@@ -1416,6 +1424,48 @@ nativeExecution: true
       	linkDisplayToken = null;
       }
       linkDisplayAuthorization = null;
+      '
+↓IfLinkColumns [steps.IfStep-2026121600001]: 
+  comment: (#link-columns) the columns of the linked tables named in forms_config.link_columns, shown as columns of the list (js/link_columns.js)
+  condition: hasLinkColumns && typeof structure != "undefined" && structure != null
+  ↓linkColumnsAuthorization [steps.SimpleSourceStep-2026121600002]: 
+    comment: Bearer of the Baserow account of the source, from formscommon_CheckConfigNative, to read the linked tables
+    sourceDefinition: 
+      - xmlizable: 
+        - ↑classname: com.twinsoft.convertigo.beans.common.XMLVector
+        - com.twinsoft.convertigo.beans.common.XMLVector: 
+          - java.lang.String: 
+            - ↑value: 1996000000002
+          - java.lang.String: 
+            - ↑value: $.Bearer
+    variableName: linkColumnsAuthorization
+  ↓ResolveLinkColumns [steps.SimpleStep-2026121600003]: 
+    comment: 'each column of link_columns: a field of the structure described as a lookup of the column of the linked table (its fields read with the account of the source), and for the rows a cell [{id, value}] per linked row, read on a linked table of link_row_table_id only, its id and the columns shown only, page after page until every link is found (lib_baserow.link_display_max_rows rows at most); a model gets the fields and the cells of its row'
+    expression: |
+      'include("js/common.js");
+      include("js/link_columns.js");
+      if (!Array.isArray(structure)) {
+      	structure = [structure];
+      }
+      var linkColumnsEntries = baserowLinkColumns.plan(jConfig.link_columns, structure, jConfig.link_row_table_id);
+      if (linkColumnsEntries.length > 0) {
+      	var linkColumnsToken = "" + linkColumnsAuthorization;
+      	var linkColumnsFields = baserowLinkColumns.fields(linkColumnsEntries, function (linkedTableId) {
+      		return readTableFields(linkedTableId, linkColumnsToken);
+      	});
+      	structure = structure.concat(linkColumnsFields.fields);
+      	if (Array.isArray(results) && results.length > 0 && linkColumnsFields.entries.length > 0) {
+      		var linkColumnsMax = parseInt("${lib_baserow.link_display_max_rows=2000}", 10);
+      		baserowLinkColumns.apply(results, linkColumnsFields.entries, function (linkedTableId, linkedColumns, linkedPage, linkedSize) {
+      			return jsonAnswer(callNative("lib_BaseRow.Baserow_API_spec._api_database_rows_table__table_id___GET_raw", {
+      				"__header_Authorization": linkColumnsToken, "table_id": "" + linkedTableId, "include_fields": baserowLinkColumns.fieldList(linkedColumns),
+      				"page": "" + linkedPage, "size": "" + linkedSize, "user_field_names": "true"
+      			}));
+      		}, isNaN(linkColumnsMax) ? 2000 : linkColumnsMax);
+      	}
+      	linkColumnsToken = null;
+      }
+      linkColumnsAuthorization = null;
       '
 ↓NativeOrJs [steps.SimpleStep-1996000000084]: 
   comment: the cells and groups are built by native JSON steps (lib_baserow.native_steps), except a model, the groups of the plugin, an empty table and a table with a column named by an integer, left to ComputeData
@@ -2394,6 +2444,12 @@ nativeExecution: true
       				}
       			}
       
+      			// (#link-columns) a column of a linked table is no field of the table: Baserow can neither filter nor sort on it
+      			if (cTarget != null && cTarget.c8o_link_column == "true") {
+      				cTargetCompletion = [];
+      				cHideFromFiltering = true;
+      				obj[key]["c8oLinkColumn"] = true;
+      			}
       			obj[key]["filterCompletion"] = cTargetCompletion;
       			obj[key]["filterHide"] = cHideFromFiltering;
       			obj[key]["sortHide"] = cHideFromFiltering || result.type == "file" || result.type == "link_row" || (cTarget != undefined && cTarget.array_formula_type == "multiple_select")
@@ -2936,7 +2992,7 @@ nativeExecution: true
       	displayFieldsByName[displayStructure[iDisplayField].name] = displayStructure[iDisplayField];
       }
       var displayOptionNames = ["number_separator", "number_prefix", "number_suffix", "max_value", "color", "style", "date_show_tzinfo", "array_formula_type",
-      	"long_text_enable_rich_text"];
+      	"long_text_enable_rich_text", "c8o_link_column"];
       var displayKind = function(field) {
       	var kind = ["formula", "count", "rollup", "lookup"].indexOf(field.type) != -1 && field.formula_type != null ? "" + field.formula_type : "" + field.type;
       	return kind == "array" && field.array_formula_type != null ? "" + field.array_formula_type : kind;

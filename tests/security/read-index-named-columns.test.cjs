@@ -10,8 +10,8 @@ const yaml = readSequence('formssource_GetTableData');
 const decideStream = stepProperty(yaml, 'DecideStream', 'expression');
 const nativeOrJs = stepProperty(yaml, 'NativeOrJs', 'expression');
 
-function decide(structure, results, hasLinkDisplay = false) {
-  const scope = { structure, results, streamEligible: true, pluginGroups: null, isModelMode: false, pluginRequiredError: null, hasLinkDisplay };
+function decide(structure, results, hasLinkDisplay = false, hasLinkColumns = false) {
+  const scope = { structure, results, streamEligible: true, pluginGroups: null, isModelMode: false, pluginRequiredError: null, hasLinkDisplay, hasLinkColumns };
   vm.createContext(scope);
   vm.runInContext(decideStream.replace(/\$\{lib_baserow\.[a-z_]+=([a-z]+)\}/g, '$1'), scope);
   vm.runInContext(nativeOrJs.replace(/\$\{lib_baserow\.[a-z_]+=([a-z]+)\}/g, '$1'), scope);
@@ -40,4 +40,6 @@ test('a table whose links show another column of their rows (link_display) reads
   const rows = [{ id: 1, order: '1', Name: 'Accueil', Owner: [{ id: 3, value: '3018' }] }];
   assert.deepEqual(decide([{ name: 'Name' }, { name: 'Owner', type: 'link_row' }], rows, true), { streamRows: false, nativeSteps: true });
   assert.deepEqual(decide([{ name: 'Name' }, { name: 'Owner', type: 'link_row' }], rows, false), { streamRows: true, nativeSteps: false });
+  // (#link-columns) columns of the linked table (link_columns): the pages are read here too, so every row gets its cells
+  assert.deepEqual(decide([{ name: 'Name' }, { name: 'Owner', type: 'link_row' }], rows, false, true), { streamRows: false, nativeSteps: true });
 });
