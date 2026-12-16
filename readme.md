@@ -829,7 +829,7 @@ Updates or inserts data in a Table from a CSV file. Given a list of column names
 
 ### TableCreateColumn
 
-Creates a row  in a table
+Creates a field (column) in a table. A creation refused by a busy Baserow (HTTP 409: the table or a field held by another operation, such as the update of the search index of a table just created, an undo/redo lock or a deadlock) is made again after 0.5, 1 then 2 s; still refused, the refusal is answered as is.
 
 **variables**
 
