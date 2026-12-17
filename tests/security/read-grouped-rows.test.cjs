@@ -263,7 +263,7 @@ test('the plugin is asked the kept row and the values of each group, the groups 
   const series = planRows(['KPI'], 'previous:Valeur');
   assert.doesNotMatch(JSON.parse(buildPluginAggregateRequest(['KPI'], series.aggregationSpecs, null, false, false, series.rowOrder).aggregations).join(), /c8o_kept/,
     'previous: alone: the plugin orders by id too');
-  assert.match(parseConfig, /buildPluginAggregateRequest\(groupByColumns, aggregationSpecs, keepsGroupRows \? null : order_by, isModelMode, pluginRequirement != null,\n\s*keepsGroupRows \? rowOrder : null\)/);
+  assert.match(parseConfig, /buildPluginAggregateRequest\(groupByColumns, aggregationSpecs, keepsGroupRows \|\| plannedGroupSorts != null \? null : order_by, isModelMode, pluginRequirement != null,\n\s*keepsGroupRows \? rowOrder : null, /);
   // a plugin older than 0.4.0 refuses them: remembered for 5 minutes, the rows are read
   const read = stepProperty(yaml, 'ParseRawFirstPage', 'expression');
   assert.match(read, /rowsAbsent: \/Unknown aggregation \.\(last_row\|first_row\|previous\|list\[0-9\]\*\)\.\/\.test\(errorReason\)/);

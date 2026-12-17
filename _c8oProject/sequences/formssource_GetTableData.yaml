@@ -528,6 +528,7 @@ nativeExecution: true
     // table to Baserow, as before.
     include("js/grouped_rows.js");
     groupedSorts = [];
+    groupedSortPlan = null;
     if (groupByColumns != null && !isModelMode) {
     	var resultKeys = { count: true };
     	for (var iResultKey = 0; aggregationSpecs != null && iResultKey < aggregationSpecs.length; iResultKey++) {
@@ -537,9 +538,20 @@ nativeExecution: true
     	}
     	var sourceSorts = baserowGroupedRows.parseSorts(order_by);
     	var sortsOnResults = sourceSorts.filter(function(sort) { return resultKeys[sort.name] === true; });
+    	// #2159: a sort on a column neither grouped nor a key of the result (groupedSortPlan) orders the groups computed on
+    	// the whole table (by the plugin), by the aggregation of that column or its greatest or smallest value in the group
+    	groupedSortPlan = rowOrder == null ? baserowGroupedRows.planGroupSorts(sourceSorts, groupByColumns, aggregationSpecs) : null;
     	if (rowOrder != null) {
     		groupedSorts = sourceSorts;
     		order_by = rowOrder.column == "id" ? null : JSON.stringify({ sorts: [{ name: rowOrder.column, order: rowOrder.desc ? "desc" : "asc" }] });
+    	} else if (groupedSortPlan != null) {
+    		// read without the plugin, the rows come in the order of the sorts on columns of the table (the groups in the order
+    		// of their first row), then the groups are ordered by the plan
+    		groupedSorts = groupedSortPlan.sorts;
+    		var plannedTableSorts = sourceSorts.filter(function(sort) { return resultKeys[sort.name] !== true; });
+    		order_by = plannedTableSorts.length == 0 ? null : JSON.stringify({ sorts: plannedTableSorts.map(function(sort) {
+    			return { name: sort.name, order: sort.desc ? "desc" : "asc" };
+    		}) });
     	} else if (sortsOnResults.length > 0) {
     		groupedSorts = sourceSorts;
     		var tableSorts = sourceSorts.filter(function(sort) { return resultKeys[sort.name] !== true; });
@@ -606,7 +618,9 @@ nativeExecution: true
     // only (min and max of numbers and dates). Any refusal falls back on the reading of the rows (readPluginAggregate).
     // When the plugin is required (a summary of the whole table, an aggregation only the plugin computes), a sort on
     // other columns no longer orders the groups: they keep the order of their first rows in the table.
-    var buildPluginAggregateRequest = function(groupColumns, specs, sortExpression, modelMode, required, keptOrder) {
+    // #2159: a sort on other columns is planned before (groupedSortPlan): the plugin is then asked without it, with the
+    // hidden values that order the groups (sortAggregations, c8o_s<index>=max:<column> or min:<column>).
+    var buildPluginAggregateRequest = function(groupColumns, specs, sortExpression, modelMode, required, keptOrder, sortAggregations) {
     	if (groupColumns == null || specs == null || modelMode) {
     		return null;
     	}
@@ -666,6 +680,10 @@ nativeExecution: true
     		// aliases of our own: a column name may hold = or :
     		pluginAggregations.push("c8o_a" + iPluginSpec + "=" + pluginType + ":" + pluginSpec.column);
     	}
+    	for (var iSortAggregation = 0; sortAggregations != null && iSortAggregation < sortAggregations.length; iSortAggregation++) {
+    		var sortAggregation = sortAggregations[iSortAggregation];
+    		pluginAggregations.push(sortAggregation.alias + "=" + sortAggregation.type + ":" + sortAggregation.column);
+    	}
     	return { group_by: JSON.stringify(groupColumns), aggregations: JSON.stringify(pluginAggregations), sorts: groupSorts };
     };
     // (lib_baserow.c8o_aggregate, on unless false) a Baserow without the plugin (URL_NOT_FOUND on /api/c8o/) is remembered
@@ -708,9 +726,12 @@ nativeExecution: true
     // the plugin reads neither the views of a table nor the row id or order: such a source groups and aggregates the rows read through the lib
     var pluginReadsSource = view_id == null;
     var rowFilterActive = typeof rowFilter != "undefined" && rowFilter.active;
+    // #2159: a planned sort of the groups (groupedSortPlan) leaves the request, its hidden values go with it unless only the
+    // plugin computes the aggregations (a refused max:<text column> would then answer an error instead of the groups)
+    var plannedGroupSorts = typeof groupedSortPlan == "undefined" ? null : groupedSortPlan;
     pluginAggregate = pluginAllowed && !pluginKnownAbsent && pluginReadsSource && !rowFilterActive ?
-    	buildPluginAggregateRequest(groupByColumns, aggregationSpecs, keepsGroupRows ? null : order_by, isModelMode, pluginRequirement != null,
-    	keepsGroupRows ? rowOrder : null) : null;
+    	buildPluginAggregateRequest(groupByColumns, aggregationSpecs, keepsGroupRows || plannedGroupSorts != null ? null : order_by, isModelMode, pluginRequirement != null,
+    	keepsGroupRows ? rowOrder : null, plannedGroupSorts != null && pluginRequirement == null ? plannedGroupSorts.hidden : null) : null;
     pluginRequiredError = null;
     if (pluginRequirement != null && pluginAggregate == null) {
     	pluginRequiredError = pluginRequirement + ": " + (!pluginReadsSource ? "the plugin does not read the view of the source (view_id)" :
@@ -2166,6 +2187,12 @@ nativeExecution: true
       	if (name == "count") {
       		return "number";
       	}
+      	// #2159: a hidden value of the plugin (max or min of a column) sorts as that column
+      	for (var iHiddenKind = 0; typeof groupedSortPlan != "undefined" && groupedSortPlan != null && iHiddenKind < groupedSortPlan.hidden.length; iHiddenKind++) {
+      		if (groupedSortPlan.hidden[iHiddenKind].name == name) {
+      			return fieldKind(structureByName[groupedSortPlan.hidden[iHiddenKind].column]);
+      		}
+      	}
       	for (var iSortSpec = 0; aggregationSpecs != null && iSortSpec < aggregationSpecs.length; iSortSpec++) {
       		var sortSpec = aggregationSpecs[iSortSpec];
       		if (sortSpec.key == name) {
@@ -2493,6 +2520,11 @@ nativeExecution: true
       			groupedRows[groupSignature] = groupedRow;
       			groupedStates[groupSignature] = {};
       			data.push(groupedRow);
+      			// #2159: the values of the plugin that order the groups (groupedSortPlan), on the group row but not in the answer
+      			for (var iHiddenSort = 0; elem.__c8oAggregates != null && typeof groupedSortPlan != "undefined" && groupedSortPlan != null && iHiddenSort < groupedSortPlan.hidden.length; iHiddenSort++) {
+      				Object.defineProperty(groupedRow, groupedSortPlan.hidden[iHiddenSort].name, {
+      					value: elem.__c8oAggregates[groupedSortPlan.hidden[iHiddenSort].alias], enumerable: false, configurable: true, writable: true });
+      			}
       		}
       		if (typeof rowOrder != "undefined" && rowOrder != null && elem.__c8oAggregates == null) {
       			// (js/grouped_rows.js) the rows of the group in its order: the first one is the kept row, its cells the group row

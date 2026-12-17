@@ -259,8 +259,57 @@ var baserowGroupedRows = (function () {
 		}
 		return sorted;
 	};
+	// #2159: the sort of the groups of a source grouped without last: or first:, when one of its sorts names a column that
+	// is neither a group column nor a key of the result (count, sum_Amount). Sorting the rows on such a column before
+	// grouping them read only the first max_search_results rows: the groups are computed on the whole table instead, then
+	// ordered here. A sort on a column the result aggregates orders the groups by the first such aggregation (-Amount with
+	// sum:Amount: by sum_Amount, the greatest total first); a sort on another column orders them by its greatest value in
+	// the group (descending) or its smallest (ascending), as the groups came in the order of their first row: a hidden
+	// value the plugin computes (max:<column>, min:<column>, numbers and dates only), never part of the result. Returns
+	// { sorts, hidden }: sorts [{name, desc}] for sortRows, hidden [{name, alias, type, column}] the values of the plugin;
+	// null when every sort names a group column or a key of the result (the sorts are then applied as before).
+	var HIDDEN_SORT_PREFIX = String.fromCharCode(0) + "c8o_sort_";
+	var planGroupSorts = function (sorts, groupColumns, specs) {
+		if (!Array.isArray(sorts) || sorts.length == 0 || groupColumns == null) {
+			return null;
+		}
+		var resultKeys = { count: true };
+		for (var k = 0; specs != null && k < specs.length; k++) {
+			if (specs[k] != null && specs[k].key != null) {
+				resultKeys[specs[k].key] = true;
+			}
+		}
+		var planned = [];
+		var hidden = [];
+		var other = false;
+		for (var i = 0; i < sorts.length; i++) {
+			var sort = sorts[i];
+			if (groupColumns.indexOf(sort.name) != -1 || resultKeys[sort.name] === true) {
+				planned.push({ name: sort.name, desc: sort.desc });
+				continue;
+			}
+			other = true;
+			var aggregated = null;
+			for (var s = 0; specs != null && s < specs.length && aggregated == null; s++) {
+				var spec = specs[s];
+				// a value of the group: not a list of values (previous:, list:) nor a distribution
+				if (spec != null && spec.column == sort.name && spec.key != null && spec.row == null && spec.type != "distribution") {
+					aggregated = spec;
+				}
+			}
+			if (aggregated != null) {
+				planned.push({ name: aggregated.key, desc: sort.desc });
+				continue;
+			}
+			var hiddenSort = { name: HIDDEN_SORT_PREFIX + hidden.length, alias: "c8o_s" + hidden.length, type: sort.desc ? "max" : "min", column: sort.name };
+			hidden.push(hiddenSort);
+			planned.push({ name: hiddenSort.name, desc: sort.desc });
+		}
+		return other ? { sorts: planned, hidden: hidden } : null;
+	};
 	return { LIST_DEFAULT: LIST_DEFAULT, LIST_MAX: LIST_MAX, rowType: rowType, orderKind: orderKind, orderKey: orderKey,
-		dateKey: dateKey, compare: compare, series: series, offer: offer, parseSorts: parseSorts, sortRows: sortRows };
+		dateKey: dateKey, compare: compare, series: series, offer: offer, parseSorts: parseSorts, sortRows: sortRows,
+		planGroupSorts: planGroupSorts };
 })();
 
 if (typeof module !== "undefined" && module.exports) {
