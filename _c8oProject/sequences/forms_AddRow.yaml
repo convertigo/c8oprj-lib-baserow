@@ -83,8 +83,22 @@ comment: |
   comment: Get lits of fields and type from BR Table, as JSON without XML (js/common.js readTableFields), kept 60 s for the token of the source
   expression: |
     'include("js/common.js");
-    jFields = readTableFields(table_id, fields_authorization);
-    fields_authorization = null;'
+    fieldsRead = readTableFieldsForWrite(table_id, fields_authorization);
+    fields_authorization = null;
+    jFields = fieldsRead.fields;
+    fieldsUnavailable = fieldsRead.message;
+    fieldsRead = null;'
+↓IfFieldsUnavailable [steps.IfStep-2026121821581]: 
+  comment: No list of fields for the table (js/common.js readTableFieldsForWrite, read again after short waits), the error says the form can be sent again, before any row is written or file uploaded (#2157)
+  condition: fieldsUnavailable != ""
+  ↓Error_structure [steps.XMLErrorStep-2026121821582]: 
+    message: 
+      - xmlizable: 
+        - ↑classname: com.twinsoft.convertigo.beans.steps.SmartType
+        - SmartType: 
+          - ↑mode: JS
+          - →→: fieldsUnavailable
+  ↓Return [steps.ReturnStep-2026121821583]: 
 ↓PrepareData [steps.SimpleStep-1680084166698]: 
   comment: Prepare data to submit according to BR field type
   expression: |
@@ -901,6 +915,21 @@ comment: |
           - java.lang.String: 
             - ↑value: ./document/array
     variableName: jFields
+  ↓IfFieldsUnavailable [steps.IfStep-2026121821584]: 
+    comment: No list of fields after the columns were created, the error says the form can be sent again, before the row is written or a file uploaded (#2157)
+    condition: jFields == null || typeof jFields.find != "function"
+    ↓FieldsUnavailable [steps.SimpleStep-2026121821585]: 
+      expression: |
+        'log.error("fields of table " + table_id + " to write a row: no list of fields after the columns were created, no row is written");
+        fieldsUnavailable = fieldsUnavailableMessage("");'
+    ↓Error_structure [steps.XMLErrorStep-2026121821586]: 
+      message: 
+        - xmlizable: 
+          - ↑classname: com.twinsoft.convertigo.beans.steps.SmartType
+          - SmartType: 
+            - ↑mode: JS
+            - →→: fieldsUnavailable
+    ↓Return [steps.ReturnStep-2026121821587]: 
   ↓PrepareData [steps.SimpleStep-1734431536058]: 
     comment: Prepare data to submit according to BR field type
     expression: |
