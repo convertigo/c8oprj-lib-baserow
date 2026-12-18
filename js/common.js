@@ -299,7 +299,8 @@ with (api) {
 			}
 			return response == null ? null : JSON.parse("" + response);
 		} catch (e) {
-			log.debug("not a JSON answer: " + e);
+			// the name of the error only: the message of a parser can quote the body (a row, a file, a token)
+			log.debug("not a JSON answer (" + (e && e.name || "error") + ")");
 			return null;
 		}
 	}
@@ -308,14 +309,72 @@ with (api) {
 	// keeps it 60 s for the token of the call (js/fields_cache.js). null for another answer (a Baserow error), as the
 	// array of an answer of FieldsList holding none.
 	function readTableFields(tableId, authorization) {
-		const fields = jsonAnswer(callNative("lib_BaseRow.Baserow_API_spec._api_database_fields_table__table_id___GET_raw", {
+		return readTableFieldsAnswer(tableId, authorization).fields;
+	}
+
+	// readTableFields, with what was received for the logs (never the body, the token or a value of a row):
+	// {fields: the JSON array or null, error: the Baserow error code of the answer or "", kind: the kind of answer}
+	function readTableFieldsAnswer(tableId, authorization) {
+		const answer = callNative("lib_BaseRow.Baserow_API_spec._api_database_fields_table__table_id___GET_raw", {
 			"__header_Authorization": authorization, "table_id": "" + tableId, "cache_scope": getFieldsCacheScope(authorization)
-		}));
+		});
+		const fields = jsonAnswer(answer);
 		if (isRefusedToken(fields)) {
 			// a token refused by Baserow (401) is no longer handed out to the other sessions (js/token_cache.js)
 			forgetCachedToken(authorization);
 		}
-		return isJsonArray(fields) ? fields : null;
+		const error = fields != null && typeof fields == "object" && !isJsonArray(fields) ? textOf(fields.error) || "" : "";
+		let kind = "a list of fields";
+		if (answer == null) {
+			kind = "no answer";
+		} else if (fields == null) {
+			kind = "an answer that is not JSON";
+		} else if (error != "") {
+			kind = "the Baserow error " + error;
+		} else if (!isJsonArray(fields)) {
+			kind = "a JSON " + (typeof fields == "object" ? "object" : typeof fields) + " that is no list of fields";
+		}
+		return {fields: isJsonArray(fields) ? fields : null, error: error, kind: kind};
+	}
+
+	// The fields of the table a row is written to (forms_AddRow, forms_AddRowFromData), before anything is written:
+	// {fields, message}. An answer that is no list of fields although Baserow gave no error (nothing, an HTTP 200 whose body
+	// is empty, not JSON or no list, a gateway page, a failed call) is read again after each wait of waits (ms), the fields
+	// kept 60 s for the tokens dropped first (an unusable answer is never read again from that cache). A Baserow error (a
+	// table that does not exist, a token refused) is not asked again. No fields: fields null and message the error the
+	// sequence answers, before it writes a row or uploads a file (#2157: jFields.find on null, a TypeError, no clear word).
+	// The logs say the table, the try and the kind of answer, never the body, the token or a value of the row.
+	function readTableFieldsForWrite(tableId, authorization, waits, sleep) {
+		waits = waits || [500, 1000, 2000];
+		sleep = sleep || function (ms) { java.lang.Thread.sleep(ms); };
+		for (let tries = 0; ; tries++) {
+			let read;
+			try {
+				read = readTableFieldsAnswer(tableId, authorization);
+			} catch (e) {
+				read = {fields: null, error: "", kind: "a failed call (" + (e && e.javaException ? e.javaException.getClass().getSimpleName() : e && e.name || "error") + ")"};
+			}
+			if (read.fields != null) {
+				if (tries > 0) {
+					log.info("fields of table " + tableId + " to write a row: read on try " + (tries + 1));
+				}
+				return {fields: read.fields, message: ""};
+			}
+			if (read.error == "" && tries < waits.length) {
+				log.warn("fields of table " + tableId + " to write a row: " + read.kind + " on try " + (tries + 1) + ", read again in " + waits[tries] + " ms");
+				bumpFieldsCacheGeneration();
+				sleep(waits[tries]);
+				continue;
+			}
+			log.error("fields of table " + tableId + " to write a row: " + read.kind + " on try " + (tries + 1) + ", no row is written");
+			return {fields: null, message: fieldsUnavailableMessage(read.error)};
+		}
+	}
+
+	// The error of a write whose table gave no fields: nothing was written, the same form can be sent again
+	function fieldsUnavailableMessage(error) {
+		return "The columns of the table could not be read from the database" + (error ? " (" + error + ")" : "") +
+			": no row was saved and no file was uploaded, the form can be sent again";
 	}
 
 	// a call of a raw transaction that answers its text without XML (an engine with native calls)

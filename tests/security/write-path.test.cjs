@@ -302,7 +302,7 @@ test('the native read of the fields forgets the token Baserow refuses', () => {
 // js/common.js readTableFields with the helpers it uses, the native call replaced
 function readTableFields(answer) {
   const common = readProjectFile('js/common.js');
-  const helpers = ['readTableFields', 'isJsonArray', 'jsonAnswer', 'callNative'].map((name) => {
+  const helpers = ['readTableFields', 'readTableFieldsAnswer', 'isJsonArray', 'jsonAnswer', 'textOf', 'callNative'].map((name) => {
     const found = common.match(new RegExp(`function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n\\t\\}`));
     assert.ok(found, name);
     return found[0];
@@ -354,7 +354,10 @@ for (const name of ['forms_AddRow', 'forms_AddRowFromData']) {
     assert.ok(bearer, name);
     assert.deepEqual([bearer[1], bearer[2]], [check[1], './document/Bearer/text()']);
     const read = stepProperty(yaml, 'ReadFields', 'expression');
-    assert.equal(read, 'include("js/common.js");\njFields = readTableFields(table_id, fields_authorization);\nfields_authorization = null;');
+    // read again after short waits when the answer is unusable, an error before anything is written (#2157,
+    // tests/security/fields-unavailable.test.cjs)
+    assert.equal(read, 'include("js/common.js");\nfieldsRead = readTableFieldsForWrite(table_id, fields_authorization);\n' +
+      'fields_authorization = null;\njFields = fieldsRead.fields;\nfieldsUnavailable = fieldsRead.message;\nfieldsRead = null;');
     const prepare = yaml.indexOf('↓PrepareData [');
     assert.ok(yaml.indexOf('↓ReadFields [') < prepare && yaml.indexOf('↓fields_authorization [') < prepare);
     assert.match(stepProperty(yaml, 'PrepareData', 'expression'), /jFields\.find\(\(object\) => object\.name === key \)/);
