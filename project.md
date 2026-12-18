@@ -15943,12 +15943,12 @@ List of fields name  representing an unique line in the CSV identifying the line
 
 </p></blockquote></details>
 
-<details><summary><b>TableCreateColumn</b> : Creates a row  in a table</summary><blockquote><p>
+<details><summary><b>TableCreateColumn</b> : Creates a field (column) in a table, made again when Baserow is busy</summary><blockquote><p>
 
 
 ## ![](https://github.com/convertigo/convertigo/blob/develop/engine/src/com/twinsoft/convertigo/beans/sequences/images/genericsequence_color_16x16.png?raw=true "GenericSequence") TableCreateColumn
 
-Creates a row  in a table
+Creates a field (column) in a table. A creation refused by a busy Baserow (HTTP 409: the table or a field held by another operation, such as the update of the search index of a table just created, an undo/redo lock or a deadlock) is made again after 0.5, 1 then 2 s; still refused, the refusal is answered as is.
 
 <span style="color:DarkGoldenRod">Variables</span>
 

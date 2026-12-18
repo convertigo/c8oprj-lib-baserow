@@ -1,5 +1,6 @@
 accessibility: Private
-comment: Creates a row  in a table
+comment: |
+  Creates a field (column) in a table. A creation refused by a busy Baserow (HTTP 409: the table or a field held by another operation, such as the update of the search index of a table just created, an undo/redo lock or a deadlock) is made again after 0.5, 1 then 2 s; still refused, the refusal is answered as is.
 ↓Input_variables [steps.InputVariablesStep-1734431144799]: 
 ↓NoLog_Call_Sequence [steps.SimpleStep-1898400002022]: 
   comment: The answer of TokenGetOrRefresh holds the Bearer of the Baserow account, the engine would log it (Generated XML) in this thread
@@ -30,46 +31,74 @@ comment: Creates a row  in a table
           - java.lang.String: 
             - ↑value: ./document/error
   ↓Return [steps.ReturnStep-1898400000227]: 
-↓Call_Transaction [steps.TransactionStep-1734431144805]: 
-  sourceTransaction: lib_BaseRow.Baserow_API_spec._api_database_fields_table__table_id___POST
-  ↓__header_Authorization [variables.StepVariable-1734431144808]: 
+↓Busy_Init [steps.SimpleStep-1898400003016]: 
+  comment: A field creation refused by a busy Baserow (HTTP 409, a lock held by another operation such as the search index update of a table just created) wrote nothing, it is made again after the waits of js/busy_retry.js
+  expression: |
+    'include("js/busy_retry.js");
+    busyRetries = 0;
+    busyAgain = true;'
+↓Busy_Loop [steps.WhileStep-1898400003017]: 
+  condition: busyAgain
+  ↓Call_Transaction [steps.TransactionStep-1734431144805]: 
+    sourceTransaction: lib_BaseRow.Baserow_API_spec._api_database_fields_table__table_id___POST
+    ↓__header_Authorization [variables.StepVariable-1734431144808]: 
+      sourceDefinition: 
+        - xmlizable: 
+          - ↑classname: com.twinsoft.convertigo.beans.common.XMLVector
+          - com.twinsoft.convertigo.beans.common.XMLVector: 
+            - java.lang.String: 
+              - ↑value: 1734431144802
+            - java.lang.String: 
+              - ↑value: ./document/Bearer/text()
+      visibility: '-1'
+    ↓__body [variables.StepVariable-1734431144811]: 
+      required: true
+      sourceDefinition: 
+        - xmlizable: 
+          - ↑classname: com.twinsoft.convertigo.beans.common.XMLVector
+          - com.twinsoft.convertigo.beans.common.XMLVector: 
+            - java.lang.String: 
+              - ↑value: 1734431144799
+            - java.lang.String: 
+              - ↑value: ./data/text()
+    ↓user_field_names [variables.StepVariable-1734431144817]: 
+      comment: A flag query parameter which if provided this endpoint will expect and return the user specified field names instead of internal Baserow field names (field_123 etc).
+      description: user_field_names
+      value: true
+    ↓table_id [variables.StepVariable-1734431144820]: 
+      comment: Creates a row in the table related to the provided value.
+      description: table_id
+      required: true
+      value: 
+  ↓Busy_Error [steps.SimpleSourceStep-1898400003018]: 
     sourceDefinition: 
       - xmlizable: 
         - ↑classname: com.twinsoft.convertigo.beans.common.XMLVector
         - com.twinsoft.convertigo.beans.common.XMLVector: 
           - java.lang.String: 
-            - ↑value: 1734431144802
+            - ↑value: 1734431144805
           - java.lang.String: 
-            - ↑value: ./document/Bearer/text()
-    visibility: '-1'
-  ↓__body [variables.StepVariable-1734431144811]: 
-    required: true
-    sourceDefinition: 
-      - xmlizable: 
-        - ↑classname: com.twinsoft.convertigo.beans.common.XMLVector
-        - com.twinsoft.convertigo.beans.common.XMLVector: 
-          - java.lang.String: 
-            - ↑value: 1734431144799
-          - java.lang.String: 
-            - ↑value: ./data/text()
-  ↓user_field_names [variables.StepVariable-1734431144817]: 
-    comment: A flag query parameter which if provided this endpoint will expect and return the user specified field names instead of internal Baserow field names (field_123 etc).
-    description: user_field_names
-    value: true
-  ↓table_id [variables.StepVariable-1734431144820]: 
-    comment: Creates a row in the table related to the provided value.
-    description: table_id
-    required: true
-    value: 
-↓Copy [steps.XMLCopyStep-1734431144823]: 
-  sourceDefinition: 
-    - xmlizable: 
-      - ↑classname: com.twinsoft.convertigo.beans.common.XMLVector
-      - com.twinsoft.convertigo.beans.common.XMLVector: 
-        - java.lang.String: 
-          - ↑value: 1734431144805
-        - java.lang.String: 
-          - ↑value: ./document/object/*
+            - ↑value: ./document/object/error/text()
+    variableName: busyError
+  ↓Busy_Wait [steps.SimpleStep-1898400003019]: 
+    expression: |
+      'busyWait = BaserowBusy.wait(busyError, busyRetries);
+      busyAgain = busyWait >= 0;
+      if (busyAgain) {
+      	busyRetries++;
+      	java.lang.Thread.sleep(busyWait);
+      }'
+  ↓Busy_Done [steps.IfStep-1898400003020]: 
+    condition: '!busyAgain'
+    ↓Copy [steps.XMLCopyStep-1734431144823]: 
+      sourceDefinition: 
+        - xmlizable: 
+          - ↑classname: com.twinsoft.convertigo.beans.common.XMLVector
+          - com.twinsoft.convertigo.beans.common.XMLVector: 
+            - java.lang.String: 
+              - ↑value: 1734431144805
+            - java.lang.String: 
+              - ↑value: ./document/object/*
 ↓table_id [variables.RequestableVariable-1734431144826]: 
   comment: Insert row in this table_id
   description: table_id
