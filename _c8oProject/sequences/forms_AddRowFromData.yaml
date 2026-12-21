@@ -1837,6 +1837,8 @@ comment: |
           // it, its original name in originalKeyName when it is no XML name; each refusal an error element):
           // "Latitude: Ensure that there are no more than 6 decimal places." (the bare code ERROR_REQUEST_BODY_VALIDATION was shown)
           validationMessage = "";
+          // (#2228) the columns refused and why, by name, for the details of the error
+          var validationColumns = {};
           var validationParts = [];
           for (var vf = 0; validationFields != null && vf < validationFields.getLength(); vf++) {
           	var validationField = validationFields.item(vf);
@@ -1853,24 +1855,47 @@ comment: |
           		}
           	}
           	if (validationTexts.length > 0) {
+          		if (validationName != "__proto__") {
+          			validationColumns[validationName] = validationTexts;
+          		}
           		validationParts.push((validationName == "non_field_errors" ? "" : validationName + ": ") + validationTexts.join(" "));
           	}
           }
+          // (#2228) the details of the error, as JSON: the code of Baserow, the primary column of the table and the columns refused
+          // and why. C8Oforms names the row it could not save with the value of that column among the values it sent (a loop of
+          // many rows stopped on "Website: Enter a valid value.", the row unknown); the values themselves are never written here.
+          var validationCode = "";
+          try {
+          	var validationDocument = validationFields != null && validationFields.getLength() > 0 ? validationFields.item(0).getParentNode().getParentNode() : null;
+          	for (var vc = validationDocument != null ? validationDocument.getFirstChild() : null; vc != null; vc = vc.getNextSibling()) {
+          		if (vc.getNodeType() == 1 && vc.getNodeName() == "error") {
+          			var validationCodeNodes = vc.getElementsByTagName("message");
+          			validationCode = ("" + (validationCodeNodes.getLength() > 0 ? validationCodeNodes.item(0).getTextContent() : vc.getTextContent())).trim();
+          			break;
+          		}
+          	}
+          } catch (e) {
+          	validationCode = "";
+          }
+          var validationPrimary = "";
+          for (var vp = 0; typeof jFields != "undefined" && jFields != null && vp < jFields.length; vp++) {
+          	if (jFields[vp] != null && (jFields[vp].primary === true || ("" + jFields[vp].primary) == "true") && jFields[vp].name != null) {
+          		validationPrimary = "" + jFields[vp].name;
+          		break;
+          	}
+          }
+          validationDetails = JSON.stringify({error: validationCode, primary: validationPrimary, columns: validationColumns});
           validationMessage = validationParts.join("; ");'
       ↓IfValidationMessage [steps.IfStep-2026121500033]: 
-        comment: (#number-decimals) a refusal of the values of the row names its columns and why; any other error as before
+        comment: (#number-decimals) a refusal of the values of the row names its columns and why, (#2228) its details the primary column of the table; any other error as before
         condition: validationMessage != ""
         ↓Error_structure [steps.XMLErrorStep-2026121500034]: 
           details: 
             - xmlizable: 
               - ↑classname: com.twinsoft.convertigo.beans.steps.SmartType
               - SmartType: 
-                - ↑mode: SOURCE
-                - com.twinsoft.convertigo.beans.common.XMLVector: 
-                  - java.lang.String: 
-                    - ↑value: 1743074271292
-                  - java.lang.String: 
-                    - ↑value: ./document/error[not(*)]/text() | ./document/error/message/text()
+                - ↑mode: JS
+                - →→: validationDetails
           message: 
             - xmlizable: 
               - ↑classname: com.twinsoft.convertigo.beans.steps.SmartType
@@ -1952,6 +1977,8 @@ comment: |
           // it, its original name in originalKeyName when it is no XML name; each refusal an error element):
           // "Latitude: Ensure that there are no more than 6 decimal places." (the bare code ERROR_REQUEST_BODY_VALIDATION was shown)
           validationMessage = "";
+          // (#2228) the columns refused and why, by name, for the details of the error
+          var validationColumns = {};
           var validationParts = [];
           for (var vf = 0; validationFields != null && vf < validationFields.getLength(); vf++) {
           	var validationField = validationFields.item(vf);
@@ -1968,24 +1995,47 @@ comment: |
           		}
           	}
           	if (validationTexts.length > 0) {
+          		if (validationName != "__proto__") {
+          			validationColumns[validationName] = validationTexts;
+          		}
           		validationParts.push((validationName == "non_field_errors" ? "" : validationName + ": ") + validationTexts.join(" "));
           	}
           }
+          // (#2228) the details of the error, as JSON: the code of Baserow, the primary column of the table and the columns refused
+          // and why. C8Oforms names the row it could not save with the value of that column among the values it sent (a loop of
+          // many rows stopped on "Website: Enter a valid value.", the row unknown); the values themselves are never written here.
+          var validationCode = "";
+          try {
+          	var validationDocument = validationFields != null && validationFields.getLength() > 0 ? validationFields.item(0).getParentNode().getParentNode() : null;
+          	for (var vc = validationDocument != null ? validationDocument.getFirstChild() : null; vc != null; vc = vc.getNextSibling()) {
+          		if (vc.getNodeType() == 1 && vc.getNodeName() == "error") {
+          			var validationCodeNodes = vc.getElementsByTagName("message");
+          			validationCode = ("" + (validationCodeNodes.getLength() > 0 ? validationCodeNodes.item(0).getTextContent() : vc.getTextContent())).trim();
+          			break;
+          		}
+          	}
+          } catch (e) {
+          	validationCode = "";
+          }
+          var validationPrimary = "";
+          for (var vp = 0; typeof jFields != "undefined" && jFields != null && vp < jFields.length; vp++) {
+          	if (jFields[vp] != null && (jFields[vp].primary === true || ("" + jFields[vp].primary) == "true") && jFields[vp].name != null) {
+          		validationPrimary = "" + jFields[vp].name;
+          		break;
+          	}
+          }
+          validationDetails = JSON.stringify({error: validationCode, primary: validationPrimary, columns: validationColumns});
           validationMessage = validationParts.join("; ");'
       ↓IfValidationMessage [steps.IfStep-2026121500043]: 
-        comment: (#number-decimals) a refusal of the values of the row names its columns and why; any other error as before
+        comment: (#number-decimals) a refusal of the values of the row names its columns and why, (#2228) its details the primary column of the table; any other error as before
         condition: validationMessage != ""
         ↓Error_structure [steps.XMLErrorStep-2026121500044]: 
           details: 
             - xmlizable: 
               - ↑classname: com.twinsoft.convertigo.beans.steps.SmartType
               - SmartType: 
-                - ↑mode: SOURCE
-                - com.twinsoft.convertigo.beans.common.XMLVector: 
-                  - java.lang.String: 
-                    - ↑value: 1743074271316
-                  - java.lang.String: 
-                    - ↑value: ./document/error[not(*)]/text() | ./document/error/message/text()
+                - ↑mode: JS
+                - →→: validationDetails
           message: 
             - xmlizable: 
               - ↑classname: com.twinsoft.convertigo.beans.steps.SmartType

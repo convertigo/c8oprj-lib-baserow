@@ -2,6 +2,9 @@
 // gave the respondent the bare code, or the text of its detail without the column (forms_AddRow, an update): the
 // writes of forms_AddRow and forms_AddRowFromData now answer an error whose message names the columns refused and why,
 // read from the detail of Baserow by column ("Latitude: Ensure that there are no more than 6 decimal places.").
+// #2228: its details are a JSON text {error, primary, columns}: the code of Baserow, the primary column of the table and the
+// columns refused and why, so that C8Oforms names the row it could not save (a loop of many rows stopped on "Website: Enter a
+// valid value.") with the value of that column among the values it sent. No value of the row is in it.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -39,6 +42,23 @@ const refusal = (code, text) => el('item', { type: 'object' }, el('error', {}, t
 const DECIMALS = 'Ensure that there are no more than 6 decimal places.';
 
 const run = (js, fields) => new Function('validationFields', `var validationMessage;\n${js}\nreturn validationMessage;`)(fields);
+// the details the step computes, with the fields of the table (jFields) it read before writing
+const details = (js, fields, jFields) => JSON.parse(new Function('validationFields', 'jFields', `var validationMessage, validationDetails;\n${js}\nreturn validationDetails;`)(fields, jFields));
+// the answer of Baserow as the write step gives it: <document><error>ERROR_...</error><detail><Column>...</Column></detail></document>
+const answered = (code, ...columns) => {
+  const link = (parent, children) => children.forEach((child, index) => {
+    if (typeof child !== 'string') {
+      child.getParentNode = () => parent;
+      child.getNextSibling = () => children.slice(index + 1).find((next) => typeof next !== 'string') || null;
+    }
+  });
+  const detail = el('detail', {}, ...columns);
+  const document = el('document', {}, typeof code === 'string' ? el('error', {}, code) : code, detail);
+  link(document, document.children);
+  link(detail, columns);
+  document.getFirstChild = () => document.children[0];
+  return list(columns);
+};
 
 test('each refused write names the columns and why', () => {
   for (const name of writers) {
@@ -72,5 +92,35 @@ test('the error of a refused write is answered before the former one, which stay
     const sources = [...yaml.matchAll(/↓ValidationFields \[steps\.SourceStep-\d+\]: \n[\s\S]*?↑value: (\d+)\n[\s\S]*?↑value: \.\/document\/detail\/\*/g)].map((m) => m[1]);
     const writes = [...yaml.matchAll(/↓Call_Sequence\d? \[steps\.SequenceStep-(\d+)\]: \n(?:.*\n){0,3}?\s*sourceSequence: lib_BaseRow\.Table(?:Create|Update)Row\n/g)].map((m) => m[1]);
     assert.deepEqual([...sources].sort(), [...writes].sort(), `${name}: each write reads its own detail`);
+  }
+});
+
+test('#2228: the details name the code of Baserow, the primary column and the columns refused, never a value', () => {
+  const fields = [{ id: 1, name: 'Website', type: 'url', primary: false }, { id: 2, name: 'Name', type: 'text', primary: true }];
+  for (const name of writers) {
+    for (const js of messageSteps(name)) {
+      const website = el('Website', { type: 'array' }, refusal('invalid', 'Enter a valid value.'));
+      assert.deepEqual(details(js, answered('ERROR_REQUEST_BODY_VALIDATION', website), fields),
+        { error: 'ERROR_REQUEST_BODY_VALIDATION', primary: 'Name', columns: { Website: ['Enter a valid value.'] } }, name);
+      // the error as an element with its message, a column that is no XML name, the primary flag as the XML gives it back
+      const pose = el('Date_de_pose', { originalKeyName: 'Date de pose' }, refusal('invalid', 'Date has wrong format.'));
+      const latitude = el('Latitude', {}, refusal('max_decimal_places', DECIMALS));
+      assert.deepEqual(details(js, answered(el('error', {}, el('message', {}, 'ERROR_REQUEST_BODY_VALIDATION')), pose, latitude), [{ name: 'Nom', primary: 'true' }]),
+        { error: 'ERROR_REQUEST_BODY_VALIDATION', primary: 'Nom', columns: { 'Date de pose': ['Date has wrong format.'], Latitude: [DECIMALS] } }, name);
+      // no fields read, nodes without parent: no primary, no code, the columns still
+      assert.deepEqual(details(js, list([el('Website', {}, refusal('invalid', 'Enter a valid value.'))]), undefined),
+        { error: '', primary: '', columns: { Website: ['Enter a valid value.'] } }, name);
+      assert.deepEqual(details(js, list([el('__proto__', {}, refusal('invalid', 'x'))]), fields), { error: '', primary: 'Name', columns: {} }, name);
+    }
+  }
+});
+
+test('#2228: the error of a refused write gives these details', () => {
+  for (const name of writers) {
+    const ifs = read(name).match(/↓IfValidationMessage \[steps\.IfStep-\d+\]: \n[\s\S]*?↓Return \[steps\.ReturnStep-\d+\]: \n/g) || [];
+    assert.equal(ifs.length, 2, name);
+    for (const block of ifs) {
+      assert.match(block, /details: \n(?:.*\n){3}\s*- ↑mode: JS\n\s*- →→: validationDetails\n/, name);
+    }
   }
 });
